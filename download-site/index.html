@@ -40,13 +40,13 @@
 
           <div class="hero-actions">
             <a class="button primary" href="https://github.com/bhino50/finder-path/archive/refs/heads/main.zip">
-              Download macOS source ZIP
+              Download current macOS source ZIP
             </a>
-            <a class="button" href="https://github.com/bhino50/finder-path/releases/latest">Prebuilt macOS release</a>
+            <a class="button" href="https://github.com/bhino50/finder-path/releases/latest">Release notes and tagged source</a>
             <a class="button" href="https://github.com/bhino50/finderpath-linux/releases/latest/download/finderpath-linux-installer.sh">
               Download Linux installer
             </a>
-            <span class="release-note">Version 1.9.1 · prebuilt macOS release · signed and notarized</span>
+            <span class="release-note">Version 1.9.6 · macOS 13+</span>
           </div>
         </div>
 
@@ -98,21 +98,18 @@
       <section class="install" aria-labelledby="install-title">
         <div>
           <p class="eyebrow">Install</p>
-          <h2 id="install-title">Install the signed macOS app or the Linux sibling.</h2>
+          <h2 id="install-title">Build FinderPath on your Mac.</h2>
         </div>
         <div class="install-copy">
         <p>
-          The source ZIP contains the latest macOS code. Unpack it and use the included build script.
-          <a href="https://github.com/bhino50/finder-path#build-from-source">Build from source</a>
-          explains the toolchain and commands. For a prebuilt release, open the DMG and drag FinderPath to Applications.
+          Unpack the source ZIP. From the extracted folder, run <code>./script/run_no_xcode.sh</code>
+          to build and launch FinderPath in your menu bar. You’ll need Xcode or its Command Line Tools with
+          Swift 6.2 or later. <a href="https://github.com/bhino50/finder-path#build-from-source">Build instructions</a>
         </p>
         <p>
-          If macOS blocks an older or locally built copy, delete it and download the current
-          release again. The Finder Automation prompt appears the first time the app reads the
-          current Finder path, and Terminal permission appears when using Terminal-backed
-          agent launch actions. On Linux, download the separate finderpath-linux installer to
-          add the finderpath-linux command, Nautilus scripts, a Dolphin service menu,
-          supported desktop dependencies, and an optional GTK/AppIndicator tray launcher.
+          On first use, macOS asks whether FinderPath can read the current folder in Finder.
+          It asks separately when you use a feature that controls Terminal.
+          On Linux, the separate installer adds file-manager actions and an optional tray app.
         </p>
         </div>
       </section>
