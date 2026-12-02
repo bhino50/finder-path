@@ -50,22 +50,11 @@ The screenshots use fictional example paths, device names, usernames, and IP add
 
 ## Quick Start
 
-### Get the latest source
+### Download FinderPath
 
-Download the source ZIP, unpack it, and follow **Build from Source** below. FinderPath runs in the macOS menu bar. [Download the source ZIP](https://github.com/bhino50/finder-path/archive/refs/heads/main.zip)
+Every FinderPath release includes the source for Apple silicon and Intel Macs. On the latest release page, choose **Source code (zip)** under **Assets**, unzip it, and follow **Build from Source** below. [Download the release](https://github.com/bhino50/finder-path/releases/latest)
 
-Prebuilt macOS releases have their own version numbers. To install a prebuilt release, open its DMG, drag FinderPath to Applications, and launch it. [Prebuilt releases](https://github.com/bhino50/finder-path/releases)
-
-### First launch (Gatekeeper)
-
-The current GitHub release is Developer ID signed and Apple-notarized, so it should open normally after you drag it to Applications. If macOS still blocks launch, delete the app and download the latest release again.
-
-Older downloads and local source builds may be ad-hoc signed. If macOS blocks one of those copies, you can allow it once:
-
-- **macOS 13–14 (Ventura / Sonoma):** right-click (or Control-click) `FinderPath.app` → **Open**, then click **Open** in the dialog.
-- **macOS 15+ (Sequoia):** double-click `FinderPath.app` once (it gets blocked), then open **System Settings → Privacy & Security**, scroll to the *"FinderPath was blocked…"* message, click **Open Anyway**, and confirm with **Open**.
-
-Prefer not to bypass Gatekeeper for a local build? Review the native Swift source, then sign it with your own Apple Developer identity.
+If you already use FinderPath, choose **Check for Updates**, then **Download** to open a newer source release in your browser. The scripts below create a development app with its own settings, saved servers, and recent folders. Your installed release keeps its existing data. Finish any active terminal sessions and quit that copy before launching the development app.
 
 ### Build from Source
 
@@ -74,7 +63,7 @@ Requirements: macOS 13+ and Xcode 26 or later (Swift 6.2+). The no-Xcode script 
 **From a source ZIP.** Unpack the archive and locate the folder containing `FinderPath.xcodeproj` and `script/`. Replace the example folder name below with its actual name. Keep the double quotes if the path contains spaces. The Command Line Tools build uses ad-hoc signing and runs without a Git checkout, Apple Developer account, or publisher credentials.
 
 ```bash
-cd "$HOME/Downloads/FinderPath Source"
+cd "$HOME/Downloads/finder-path-1.9.6"
 ./script/run_no_xcode.sh build
 ./script/run_no_xcode.sh
 ```
@@ -170,7 +159,9 @@ The parser also accepts a plain JSON manifest if you point the URL elsewhere:
 }
 ```
 
-To ship a new version:
+For a source release, create the GitHub Release at the tested commit and use GitHub’s automatic source archives. Leave the uploaded assets empty so installed copies open the release page. Publish its HTTPS release-page URL in the download-site manifest.
+
+To ship a prebuilt macOS release:
 
 1. Bump `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in the Xcode project. The package script reads `MARKETING_VERSION` from the project file.
 2. Run `./script/package_release.sh` with `DEVELOPER_ID` and notarization

@@ -1,5 +1,5 @@
 {
-  "version": "1.9.1",
-  "downloadURL": "https://github.com/bhino50/finder-path/releases/download/v1.9.1/FinderPath-1.9.1.dmg",
-  "notes": "Improves terminal control parsing, interrupted-sequence recovery, text styling, and selection handling after resets or screen switches."
+  "version": "1.9.6",
+  "downloadURL": "https://github.com/bhino50/finder-path/releases/tag/v1.9.6",
+  "notes": "FinderPath 1.9.6 is a source release. Open the release page, download Source code (zip), and follow the build instructions for macOS."
 }
