@@ -24,12 +24,12 @@ For Linux desktops, use the separate [finderpath-linux](https://github.com/bhino
 
 - **Menu bar path display** — path header at the top of the menu (on by default; can be hidden in Settings)
 - **Copy Path** — copies the full POSIX path to the clipboard
-- **Copy cd Command** — copies a shell-safe `cd '/path/to/folder/'` command, ready to paste (single quotes by default; choose double quotes under Settings > Terminal)
-- **Recent Paths** — the last 10 folders FinderPath saw, each with the full action set: copy the path or `cd` command, open it in cmux, Ghostty, or Terminal, launch Codex, Claude, or Hermes there, start a built-in terminal, or reveal it in Finder. Only folders you actually had open in a Finder window are remembered, the list survives a restart, and **Clear Recent Paths** wipes it.
+- **Copy cd Command** — copies a shell-safe `cd '/path/to/folder/'` command, ready to paste (single quotes by default; choose double quotes under Settings > Terminals)
+- **Recent Paths** — the last 10 folders FinderPath saw, each with the full action set: copy the path or `cd` command, open it in cmux, Ghostty, or Terminal, launch Codex, Claude, or Hermes there, start a built-in terminal, or reveal it in Finder. The submenu honors your copy and launcher visibility settings. Only folders you actually had open in a Finder window are remembered, the list survives a restart, and **Clear Recent Paths** wipes it.
 - **Open in cmux / Ghostty** — your primary launchers, listed first among the open actions (just below Copy Path and Copy cd Command); open the current Finder folder in cmux or a new Ghostty window
 - **Open in Terminal** — opens Terminal.app in the current Finder folder
 - **Open with Codex / Claude / Hermes** — launches optional CLI agents in a new Terminal session at the current folder
-- **Mini terminals** — cmux-style terminal sessions built into the menu bar. A homegrown terminal emulator (no third-party dependencies) runs real shells, so you can use `git`, `ssh`, `vim`, `htop`, or CLI agents in FinderPath. Sessions keep running in the background while the app is open and restore their name and working directory after a restart. Left-click shows them in a **Terminals** menu section with **New Terminal Here**; right-click opens the movable, edge-resizable terminal window directly. Switch sessions with the tab strip, or unpin the window to return it to a menu-bar popover. Hold Option before opening the path menu to launch Codex, Claude, or Hermes inside FinderPath Terminal instead of an external terminal.
+- **Mini terminals** — cmux-style terminal sessions built into the menu bar. A homegrown terminal emulator (no third-party dependencies) runs real shells, so you can use `git`, `ssh`, `vim`, `htop`, or CLI agents in FinderPath. Sessions keep running in the background while the app is open and restore their name and last known local shell directory after a normal quit. Use ⌘A and ⌘C to copy the active terminal’s retained output. Left-click shows them in a **Terminals** menu section with **New Terminal Here**; right-click opens the movable, edge-resizable terminal window directly. Switch sessions with the tab strip, or unpin the window to return it to a menu-bar popover. Hold Option before opening the path menu to launch Codex, Claude, or Hermes inside FinderPath Terminal instead of an external terminal.
 - **Connect to Server** — a clean window (modeled on macOS Terminal's New Remote Connection) for SSH-ing to your machines. Lists all of your **Tailscale** devices live by default, with a "Show all" toggle when you want a Linux-only view, shows VPN status with a Connect/Disconnect button, and keeps a curated list of your own servers you manage with +/−. Runs the session in Ghostty or Terminal.
 - **Shortcut action URLs** — `finderpath://connect` opens FinderPath's connection window. Trusted keyboard tools like Karabiner can also use `finderpath://open-ghostty` and `finderpath://open-cmux` after you opt in to terminal-app launch URLs in Settings
 - **Check for Updates** — pulls the latest GitHub Release and, when it includes a direct `.zip` or `.dmg`, verifies, installs, and relaunches the new version in place
@@ -50,9 +50,11 @@ The screenshots use fictional example paths, device names, usernames, and IP add
 
 ## Quick Start
 
-### Download (recommended)
+### Get the latest source
 
-Download the latest `.dmg` or `.zip` from [Releases](https://github.com/bhino50/finder-path/releases), open it, move `FinderPath.app` to `/Applications`, and launch it. The current public release is signed with a Developer ID and notarized by Apple. The app is menu bar-only — no Dock icon will appear.
+Download the source ZIP, unpack it, and follow **Build from Source** below. FinderPath runs in the macOS menu bar. [Download the source ZIP](https://github.com/bhino50/finder-path/archive/refs/heads/main.zip)
+
+Prebuilt macOS releases have their own version numbers. To install a prebuilt release, open its DMG, drag FinderPath to Applications, and launch it. [Prebuilt releases](https://github.com/bhino50/finder-path/releases)
 
 ### First launch (Gatekeeper)
 
@@ -68,6 +70,18 @@ Prefer not to bypass Gatekeeper for a local build? Review the native Swift sourc
 ### Build from Source
 
 Requirements: macOS 13+ and Xcode 26 or later (Swift 6.2+). The no-Xcode script below needs only the Command Line Tools, also with Swift 6.2 or later.
+
+**From a source ZIP.** Unpack the archive and locate the folder containing `FinderPath.xcodeproj` and `script/`. Replace the example folder name below with its actual name. Keep the double quotes if the path contains spaces. The Command Line Tools build uses ad-hoc signing and runs without a Git checkout, Apple Developer account, or publisher credentials.
+
+```bash
+cd "$HOME/Downloads/FinderPath Source"
+./script/run_no_xcode.sh build
+./script/run_no_xcode.sh
+```
+
+The first command after `cd` verifies the build. The second launches it. If another copy of FinderPath is running, finish any active terminal work and quit that copy before launching the development build.
+
+**From Git.** Clone the repository and open the Xcode project.
 
 ```bash
 git clone https://github.com/bhino50/finder-path.git
@@ -115,13 +129,15 @@ Open Settings from the menu (or press `⌘,` while the menu is open) to configur
 |---------|---------|
 | General | Launch at login; allow `finderpath://open-ghostty` and `finderpath://open-cmux` shortcut URLs |
 | Menu Items | Toggle visibility of each menu action |
-| Path Header | Header title, display style, truncation, width, font size |
-| Menu Bar Icon | SF Symbol choice, optional short title |
-| Terminal | `cd` quoting style (single quotes by default, or double quotes) |
-| Terminals | Show/hide the session section, right-click behavior, hover quick-pick, font size, scrollback limit, shell override, and optional Option-as-Meta input |
-| Remote Connections | SSH terminal (Ghostty or macOS Terminal); servers and Tailscale devices are managed in the Connect to Server window |
-| Agent Launchers | Codex, Claude, and Hermes executable paths, hide-if-unavailable toggle |
+| Appearance | Path header title, style, truncation, width and font size, menu bar symbol and optional short title |
+| Terminals | `cd` quoting style, show/hide the session section, right-click behavior, hover quick-pick, font size, scrollback limit, shell override, and optional Option-as-Meta input |
+| Connections | SSH terminal choice and a button to open Connect to Server |
+| Agents | Codex, Claude, and Hermes executable paths, availability checks and the option to hide unavailable agents |
 | Updates | Installed version, update manifest URL (GitHub Releases by default), manual Check Now |
+
+### Local data
+
+The release app saves recent folders in `~/Library/Application Support/FinderPath/recent-paths.json` and terminal names and working directories in `terminal-sessions.json` in the same folder. Development builds use `~/Library/Application Support/FinderPathDev/`. The release and development apps keep settings, configured executable paths and manually saved SSH targets in separate macOS preferences domains. Their files are `~/Library/Preferences/io.github.bhino50.FinderPath.plist` and `~/Library/Preferences/io.github.bhino50.FinderPathDev.plist`, respectively. Built-in terminal scrollback lives in memory. A shell running inside FinderPath can write its own history according to that shell’s configuration.
 
 ---
 
@@ -130,7 +146,7 @@ Open Settings from the menu (or press `⌘,` while the menu is open) to configur
 FinderPath uses Apple Events only for these integrations, with macOS prompting when each one is first used:
 
 - **Finder** — reads the path of the frontmost Finder window via AppleScript
-- **Terminal** — runs Codex, Claude, and Hermes launches, and SSH connections when Settings > Remote Connections is set to macOS Terminal, through Terminal's AppleScript `do script`
+- **Terminal** — runs Codex, Claude, and Hermes launches, and SSH connections when Settings > Connections is set to macOS Terminal, through Terminal's AppleScript `do script`
 
 **Open in Terminal** and Ghostty are opened through Launch Services, cmux is launched as a direct process, and Option-held agent launches run in FinderPath's built-in terminal. None of these use Apple Events from FinderPath.
 
@@ -180,6 +196,8 @@ To ship a new version:
 
 ## Building and Packaging
 
+Any developer can sign a local build with their own signing identity in Xcode. Official public packages use the upstream project's Developer ID Application certificate and Apple notarization. Apple’s certificate identifies the publisher and its team, and that identity is visible in a distributed signature. FinderPath verifies the upstream team when installing an in-app update.
+
 ```bash
 # Debug build + run
 ./script/build_and_run.sh
@@ -192,7 +210,7 @@ To ship a new version:
 
 # Signed + notarized release (requires Apple Developer account)
 DEVELOPER_ID="Developer ID Application: Your Name (TEAMID)" \
-NOTARY_PROFILE="FinderPathNotary" \
+NOTARY_PROFILE="YOUR_NOTARY_PROFILE" \
 ./script/package_release.sh
 ```
 

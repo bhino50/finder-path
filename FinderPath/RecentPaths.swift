@@ -39,24 +39,21 @@ nonisolated enum RecentPathsLogic {
         return Array(updated.prefix(max(0, limit)))
     }
 
-    /// Menu titles are the folder name alone, which is ambiguous when two entries
-    /// share it — two checkouts each containing "src". Any name appearing more
-    /// than once gains its parent component on every occurrence, so the
-    /// disambiguation is symmetric rather than singling one entry out.
+    /// Show the shortest distinguishing suffix. Two worktrees can share several
+    /// trailing folders. Work with path components only, including the root,
+    /// so building a menu never needs to access a saved volume.
     static func menuTitles(for list: [RecentPath]) -> [String] {
-        let leaves = list.map(leafName(for:))
-        var occurrences: [String: Int] = [:]
-        for leaf in leaves {
-            occurrences[leaf, default: 0] += 1
+        let components = list.map { ($0.path as NSString).pathComponents }
+        var titles = components.map { $0.last ?? "/" }
+        let maximumDepth = components.map(\.count).max() ?? 0
+        for depth in 1..<max(1, maximumDepth) {
+            let counts = Dictionary(grouping: titles, by: { $0 }).mapValues(\.count)
+            guard counts.values.contains(where: { $0 > 1 }) else { break }
+            for index in titles.indices where counts[titles[index], default: 0] > 1 {
+                titles[index] = NSString.path(withComponents: Array(components[index].suffix(depth + 1)))
+            }
         }
-
-        return zip(list, leaves).map { entry, leaf in
-            guard (occurrences[leaf] ?? 0) > 1 else { return leaf }
-            let parent = URL(fileURLWithPath: entry.path, isDirectory: true)
-                .deletingLastPathComponent()
-                .lastPathComponent
-            return parent.isEmpty ? leaf : "\(parent)/\(leaf)"
-        }
+        return titles
     }
 
     /// Corrupt or truncated data yields an empty list: a damaged history file
@@ -93,11 +90,6 @@ nonisolated enum RecentPathsLogic {
     /// volume then freezes the app.
     private static func standardized(_ path: String) -> String {
         URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL.path
-    }
-
-    private static func leafName(for entry: RecentPath) -> String {
-        let name = URL(fileURLWithPath: entry.path, isDirectory: true).lastPathComponent
-        return name.isEmpty ? entry.path : name
     }
 }
 

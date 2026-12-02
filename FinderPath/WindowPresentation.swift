@@ -5,23 +5,26 @@ enum WindowPresentation {
     static func present(_ controller: NSWindowController) {
         guard let window = controller.window else { return }
 
-        if let visibleFrame = activeScreen()?.visibleFrame {
-            let origin = NSPoint(
-                x: min(
-                    max(visibleFrame.midX - window.frame.width / 2, visibleFrame.minX),
-                    visibleFrame.maxX - window.frame.width
-                ),
-                y: min(
-                    max(visibleFrame.midY - window.frame.height / 2, visibleFrame.minY),
-                    visibleFrame.maxY - window.frame.height
-                )
-            )
-            window.setFrameOrigin(origin)
+        if let screen = activeScreen(),
+           !(window.isVisible && window.screen == screen && screen.visibleFrame.contains(window.frame)) {
+            let frame = presentationFrame(for: window.frame, on: screen.visibleFrame,
+                                          resizable: window.styleMask.contains(.resizable))
+            window.setFrame(frame, display: false)
         }
 
         controller.showWindow(nil)
         window.makeKeyAndOrderFront(nil)
         window.orderFrontRegardless()
+    }
+
+    /// A window enlarged on another display should fit when reopened on a
+    /// laptop. Keep the title bar reachable even for a fixed-size window.
+    static func presentationFrame(for frame: NSRect, on visible: NSRect, resizable: Bool) -> NSRect {
+        let width = resizable ? min(frame.width, visible.width) : frame.width
+        let height = resizable ? min(frame.height, visible.height) : frame.height
+        return NSRect(x: max(visible.minX, visible.midX - width / 2),
+                      y: min(visible.maxY - height, visible.midY - height / 2),
+                      width: width, height: height)
     }
 
     private static func activeScreen() -> NSScreen? {

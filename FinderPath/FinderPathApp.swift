@@ -7,7 +7,7 @@ struct FinderPathApp: App {
 
     var body: some Scene {
         Settings {
-            SettingsView()
+            SettingsView(onOpenConnections: { appDelegate.openRemoteConnectionWindow() })
         }
     }
 }
@@ -355,14 +355,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         welcomeWindowController?.presentOnActiveScreen()
     }
+
+    func openRemoteConnectionWindow() {
+        statusItemController?.openRemoteConnectionWindow()
+    }
 }
 
 @MainActor
 final class FinderPathActionRouter {
     var onOpenConnectWindow: (() -> Void)?
     private var launchesInFlight: Set<String> = []
-    private var lastLaunchAt: [String: Date] = [:]
-    private static let minimumLaunchInterval: TimeInterval = 2
+    private var lastLaunchAt: [String: ContinuousClock.Instant] = [:]
 
     func handle(url: URL) {
         guard url.scheme?.lowercased() == "finderpath" else { return }
@@ -371,79 +374,45 @@ final class FinderPathActionRouter {
         case "connect", "connect-to-server":
             onOpenConnectWindow?()
         case "open-ghostty", "ghostty":
-            let action = "ghostty"
-            guard FinderPathPreferences.allowExternalLaunchURLs,
-                  beginExternalLaunch(action) else { return }
-            Task { @MainActor in
-                let result = await FinderBridge.fetchCurrentPath()
-                guard result.failure == nil,
-                      !result.path.hasPrefix("Finder AppleScript error:") else {
-                    self.finishExternalLaunch(action)
-                    self.presentFailure(result.path, displayName: "Ghostty")
-                    return
-                }
-                let validation = await FinderPathDirectoryTarget.validate(result.path)
-                guard validation.isAvailable else {
-                    self.finishExternalLaunch(action)
-                    FinderPathAlertPresenter.presentUnavailableFolder(result.path, validation: validation)
-                    return
-                }
-
-                TerminalBridge.openGhostty(at: result.path) { error in
-                    Task { @MainActor in
-                        self.finishExternalLaunch(action)
-                        if let error {
-                            self.presentFailure(error, displayName: "Ghostty")
-                        }
-                    }
-                }
-            }
+            openExternalLauncher(named: "Ghostty", open: TerminalBridge.openGhostty)
         case "open-cmux", "cmux":
-            let action = "cmux"
-            guard FinderPathPreferences.allowExternalLaunchURLs,
-                  beginExternalLaunch(action) else { return }
-            Task { @MainActor in
-                let result = await FinderBridge.fetchCurrentPath()
-                guard result.failure == nil,
-                      !result.path.hasPrefix("Finder AppleScript error:") else {
-                    self.finishExternalLaunch(action)
-                    self.presentFailure(result.path, displayName: "cmux")
-                    return
-                }
-                let validation = await FinderPathDirectoryTarget.validate(result.path)
-                guard validation.isAvailable else {
-                    self.finishExternalLaunch(action)
-                    FinderPathAlertPresenter.presentUnavailableFolder(result.path, validation: validation)
-                    return
-                }
-
-                TerminalBridge.openCmux(at: result.path) { error in
-                    Task { @MainActor in
-                        self.finishExternalLaunch(action)
-                        if let error {
-                            self.presentFailure(error, displayName: "cmux")
-                        }
-                    }
-                }
-            }
+            openExternalLauncher(named: "cmux", open: TerminalBridge.openCmux)
         default:
             break
         }
     }
 
-    private func beginExternalLaunch(_ action: String, now: Date = Date()) -> Bool {
-        guard !launchesInFlight.contains(action) else { return false }
-        if let previous = lastLaunchAt[action],
-           now.timeIntervalSince(previous) < Self.minimumLaunchInterval {
-            return false
-        }
-        launchesInFlight.insert(action)
-        lastLaunchAt[action] = now
-        return true
-    }
+    private func openExternalLauncher(
+        named name: String,
+        open: @escaping (String, @escaping (String?) -> Void) -> Void
+    ) {
+        guard FinderPathPreferences.allowExternalLaunchURLs, !launchesInFlight.contains(name) else { return }
+        let now = ContinuousClock.now
+        if let previous = lastLaunchAt[name], now - previous < .seconds(2) { return }
+        launchesInFlight.insert(name)
+        lastLaunchAt[name] = now
 
-    private func finishExternalLaunch(_ action: String) {
-        launchesInFlight.remove(action)
+        Task { @MainActor in
+            defer { launchesInFlight.remove(name) }
+            let result = await FinderBridge.fetchCurrentPath()
+            guard FinderPathPreferences.allowExternalLaunchURLs else { return }
+            guard result.failure == nil, result.path.hasPrefix("/") else {
+                FinderPathAlertPresenter.presentLaunchFailure(result.path, displayName: name)
+                return
+            }
+            let validation = await FinderPathDirectoryTarget.validate(result.path)
+            guard FinderPathPreferences.allowExternalLaunchURLs else { return }
+            guard validation.isAvailable else {
+                FinderPathAlertPresenter.presentUnavailableFolder(result.path, validation: validation)
+                return
+            }
+            let error = await withCheckedContinuation { continuation in
+                open(result.path) { continuation.resume(returning: $0) }
+            }
+            if let error {
+                FinderPathAlertPresenter.presentLaunchFailure(error, displayName: name)
+            }
+        }
     }
 
     private func actionName(for url: URL) -> String {
@@ -454,10 +423,6 @@ final class FinderPathActionRouter {
         return url.path
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             .lowercased()
-    }
-
-    private func presentFailure(_ message: String, displayName: String) {
-        FinderPathAlertPresenter.presentLaunchFailure(message, displayName: displayName)
     }
 }
 
@@ -506,12 +471,16 @@ final class FinderPathState {
     var currentPath: String { refreshState.currentPath }
     var isRefreshing: Bool { refreshState.isRefreshing }
 
-    /// Waits for the most recent refresh to finish. begin() retires the
-    /// previous folder while a query is in flight, so a caller that needs the
-    /// live Finder folder (a new mini-terminal session) would otherwise read
-    /// the empty in-flight value and fall back to the home directory.
-    func waitForRefresh() async {
-        await refreshTask?.value
+    /// The terminal panel may stay open while Finder changes folders. Reuse
+    /// an active lookup or start a fresh one for each new tab. A newer menu
+    /// refresh may supersede the one we were awaiting.
+    func directoryForNewTerminal() async -> String? {
+        if !isRefreshing { refresh() }
+        while isRefreshing, let refreshTask {
+            await refreshTask.value
+            guard !Task.isCancelled else { return nil }
+        }
+        return await validatedActionTarget(hasCopyablePath ? currentPath : NSHomeDirectory())
     }
 
     /// Fetches the Finder path off the main thread and reports back on the
@@ -535,17 +504,16 @@ final class FinderPathState {
 
     func copyCurrentPath(at path: String? = nil, onSuccess: (() -> Void)? = nil) {
         withResolvedActionTarget(path) { [weak self] target in
-            self?.copyToPasteboard(target)
-            onSuccess?()
+            self?.copyToPasteboard(target, onSuccess: onSuccess)
         }
     }
 
     func copyChangeDirectoryCommand(at path: String? = nil, onSuccess: (() -> Void)? = nil) {
         withResolvedActionTarget(path) { [weak self] target in
             self?.copyToPasteboard(
-                "cd \(ShellCommand.argument(target, quoteStyle: FinderPathPreferences.cdQuoteStyle))"
+                "cd \(ShellCommand.argument(target, quoteStyle: FinderPathPreferences.cdQuoteStyle))",
+                onSuccess: onSuccess
             )
-            onSuccess?()
         }
     }
 
@@ -576,8 +544,11 @@ final class FinderPathState {
     /// Opens the folder in Finder. Passing nil for the file selects nothing and
     /// simply reveals the folder itself.
     func revealInFinder(at path: String? = nil) {
-        withResolvedActionTarget(path) { target in
-            NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: target)
+        withResolvedActionTarget(path) { [weak self] target in
+            guard NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: target) else {
+                self?.presentLaunchFailure("Finder could not display this folder:\n\n\(target)", displayName: "Finder")
+                return
+            }
         }
     }
 
@@ -619,39 +590,25 @@ final class FinderPathState {
 
     var hasCopyablePath: Bool {
         refreshState.result?.failure == nil
-            && !currentPath.isEmpty
-            && !currentPath.hasPrefix("Finder AppleScript error:")
+            && currentPath.hasPrefix("/")
     }
 
-    /// Recent-path rows pass an explicit folder; every other caller acts on the
-    /// live Finder path. A nil argument therefore means "whatever Finder is
-    /// showing", and yields nil when there is nothing usable to act on.
-    func actionTargetCandidate(_ path: String? = nil) -> String? {
-        let target: String?
-        if let path, !path.isEmpty {
-            target = path
-        } else {
-            target = hasCopyablePath ? currentPath : nil
-        }
-        return target
-    }
-
-    /// Resolves and validates a path without allowing a disconnected network
-    /// mount to block the main actor. Every action reaches its external surface
-    /// only after the bounded validation completes successfully.
+    /// Snapshot the selected row before scheduling any work. Another menu
+    /// refresh can clear or replace the live Finder path on the next turn.
     func withResolvedActionTarget(
         _ path: String? = nil,
         perform action: @escaping (String) -> Void
     ) {
+        guard let target = path ?? (hasCopyablePath ? currentPath : nil), target.hasPrefix("/") else { return }
         Task { @MainActor in
-            guard let target = await validatedActionTarget(path) else { return }
+            guard let target = await validatedActionTarget(target) else { return }
             guard !Task.isCancelled else { return }
             action(target)
         }
     }
 
-    func validatedActionTarget(_ path: String? = nil) async -> String? {
-        guard let target = actionTargetCandidate(path) else { return nil }
+    func validatedActionTarget(_ target: String) async -> String? {
+        guard target.hasPrefix("/") else { return nil }
         guard !Task.isCancelled else { return nil }
         let validation = await FinderPathDirectoryTarget.validate(target)
         // Cancellation is a user intent boundary: a panel dismissed while a
@@ -665,9 +622,18 @@ final class FinderPathState {
         return target
     }
 
-    private func copyToPasteboard(_ string: String) {
+    private func copyToPasteboard(_ string: String, onSuccess: (() -> Void)?) {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(string, forType: .string)
+        if NSPasteboard.general.setString(string, forType: .string) {
+            onSuccess?()
+        } else {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Could not copy to the clipboard."
+            alert.informativeText = "Try the copy action again."
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
+        }
     }
 
     private func presentLaunchFailure(_ message: String?, displayName: String) {

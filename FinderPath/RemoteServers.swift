@@ -108,6 +108,16 @@ enum RemoteServers {
         return strippedMatchingQuotes(String(hostParts[0]))
     }
 
+    static func connectionTarget(_ rawTarget: String, userOverride: String) -> String? {
+        let target = normalizedTarget(rawTarget)
+        guard isValidTarget(target) else { return nil }
+        let user = userOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !user.isEmpty else { return target }
+        guard let hostname = target.split(separator: "@").last else { return nil }
+        let result = "\(user)@\(hostname)"
+        return isValidTarget(result) ? result : nil
+    }
+
     private static func strippedMatchingQuotes(_ value: String) -> String {
         guard value.count >= 2,
               let first = value.first,
@@ -148,7 +158,12 @@ enum RemoteConnectionSelection {
         }
         if selection.hasPrefix("ts:"),
            let device = visibleDevices.first(where: { $0.id == String(selection.dropFirst(3)) }) {
-            return device.name.isEmpty ? device.address : device.name
+            // Peer display names can contain spaces. Use the address if the
+            // label is unusable as an SSH hostname.
+            if !device.name.contains("@"), RemoteServers.isValidTarget(device.name) {
+                return device.name
+            }
+            return RemoteServers.isValidTarget(device.address) ? device.address : nil
         }
         return nil
     }
@@ -208,7 +223,18 @@ nonisolated enum TailscaleCommandOutcome: Equatable, Sendable {
 }
 
 nonisolated struct TailscaleStatus: Equatable, Sendable {
-    enum Backend: Equatable, Sendable { case running, stopped, needsLogin, unavailable }
+    enum Backend: String, Sendable {
+        case running = "Running"
+        case stopped = "Stopped"
+        case starting = "Starting"
+        case needsLogin = "NeedsLogin"
+        case needsMachineAuth = "NeedsMachineAuth"
+        case inUseOtherUser = "InUseOtherUser"
+        case noState = "NoState"
+        case unavailable
+
+        var canToggleVPN: Bool { self == .running || self == .stopped }
+    }
 
     let backend: Backend
     let selfAddress: String?
@@ -345,12 +371,7 @@ nonisolated enum TailscaleBridge {
             return .failed(.malformedStatus)
         }
 
-        let backend: TailscaleStatus.Backend
-        switch backendState {
-        case "Running": backend = .running
-        case "NeedsLogin", "NoState": backend = .needsLogin
-        default: backend = .stopped
-        }
+        let backend = TailscaleStatus.Backend(rawValue: backendState) ?? .unavailable
 
         let selfNode = json["Self"] as? [String: Any]
         let selfAddress = (selfNode?["TailscaleIPs"] as? [String])?.first
@@ -365,8 +386,9 @@ nonisolated enum TailscaleBridge {
                 let shortName = (peer["DNSName"] as? String)
                     .flatMap { $0.split(separator: ".").first }
                     .map(String.init)
-                let name = shortName ?? (peer["HostName"] as? String) ?? "unknown"
                 let address = (peer["TailscaleIPs"] as? [String])?.first ?? ""
+                let hostName = peer["HostName"] as? String
+                let name = shortName ?? (hostName?.isEmpty == false ? hostName : nil) ?? address
                 let os = (peer["OS"] as? String) ?? ""
                 let online = (peer["Online"] as? Bool) ?? false
                 devices.append(TailscaleDevice(name: name, address: address, os: os, online: online))
@@ -530,16 +552,16 @@ nonisolated enum ShellCommand {
             // Interactive zsh/bash expand history inside double quotes. A
             // backslash is not portable here, so preserve the literal filename
             // with the existing single-quote encoder when it contains a bang.
-            if value.contains("!") { return argument(value) }
+            if value.unicodeScalars.contains("!") { return argument(value) }
             let escaped = value
-                .replacingOccurrences(of: "\\", with: "\\\\")
-                .replacingOccurrences(of: "\"", with: "\\\"")
-                .replacingOccurrences(of: "$", with: "\\$")
-                .replacingOccurrences(of: "`", with: "\\`")
+                .replacingOccurrences(of: "\\", with: "\\\\", options: .literal)
+                .replacingOccurrences(of: "\"", with: "\\\"", options: .literal)
+                .replacingOccurrences(of: "$", with: "\\$", options: .literal)
+                .replacingOccurrences(of: "`", with: "\\`", options: .literal)
 
             return "\"\(escaped)\""
         default:
-            return "'\(value.replacingOccurrences(of: "'", with: "'\\''"))'"
+            return "'\(value.replacingOccurrences(of: "'", with: "'\\''", options: .literal))'"
         }
     }
 

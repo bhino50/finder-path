@@ -1197,6 +1197,62 @@ struct FinderPathTerminalTests {
             "FinderPath 1.6 session metadata decodes with an unpinned legacy name"
         )
 
+        // Exercise the quit and lazy restore paths against a private Application
+        // Support fixture. The child changes directory without shell integration.
+        do {
+            let root = FileManager.default.temporaryDirectory
+                .appendingPathComponent("FinderPath-Restore-\(UUID().uuidString)", isDirectory: true)
+            let target = root.appendingPathComponent("Work Folder", isDirectory: true)
+            try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let shell = root.appendingPathComponent("fixture-shell")
+            let metadataURL = root.appendingPathComponent("support/sessions.json")
+            let script = """
+            #!/bin/sh
+            if test -f restored-here; then
+                echo RESTORED
+            else
+                cd 'Work Folder' && touch restored-here && echo MOVED
+            fi
+            read -r line
+
+            """
+            try script.write(to: shell, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shell.path)
+
+            func startAndWait(_ session: TerminalSession, for text: String) -> Bool {
+                session.resize(rows: 8, columns: 60)
+                session.start()
+                for _ in 0..<300 {
+                    if session.screen.lineText(0).contains(text) { return true }
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                }
+                return false
+            }
+            let original = TerminalSessionStore(metadataURL: metadataURL)
+            original.configurationProvider = { TerminalSessionConfiguration(shellPath: shell.path) }
+            let first = original.newSession(name: "Working", workingDirectory: root.path)
+            original.rename(first, to: "Saved work")
+            expect(startAndWait(first, for: "MOVED"), "the live fixture shell changes its own directory")
+            original.terminateAll()
+
+            let restored = TerminalSessionStore(metadataURL: metadataURL)
+            restored.configurationProvider = original.configurationProvider
+            restored.loadPersistedSessions()
+            expect(restored.sessions.count == 1, "restoring preserves the session count")
+            if let session = restored.sessions.first {
+                expect(session.id == first.id && session.displayName == "Saved work"
+                       && session.status == .notStarted, "restored custom-named shell starts lazily")
+                let savedFolder = URL(fileURLWithPath: session.workingDirectory, isDirectory: true)
+                expect(savedFolder.resolvingSymlinksInPath().path == target.resolvingSymlinksInPath().path,
+                       "after cd, quit saves the local shell's last working directory (saved \(savedFolder.path), expected \(target.path))")
+                expect(startAndWait(session, for: "RESTORED"), "the relaunched shell actually starts in that folder")
+            }
+            restored.terminateAll()
+        } catch {
+            failures.append("working-directory restore fixture failed: \(error)")
+        }
+
         // MARK: - Session startup geometry
 
         // A restored/new session can be activated while AppKit is still
@@ -2468,9 +2524,9 @@ struct FinderPathTerminalTests {
         typealias JoinRow = TerminalTextJoiner.Row
         expect(
             TerminalTextJoiner.join([
-                JoinRow(text: "/Users/me/Projects/Finder", continuesToNextRow: true),
+                JoinRow(text: "/example/me/Projects/Finder", continuesToNextRow: true),
                 JoinRow(text: "Path/Terminal.swift", continuesToNextRow: false),
-            ]) == "/Users/me/Projects/FinderPath/Terminal.swift",
+            ]) == "/example/me/Projects/FinderPath/Terminal.swift",
             "a soft-wrapped path rejoins into one pasteable line"
         )
         expect(
@@ -2895,6 +2951,47 @@ struct FinderPathTerminalTests {
             TerminalRowText.selectedColumns(in: selectedWideCells, from: 6, through: 8) == nil,
             "a selection completely beyond a resized row stays empty"
         )
+
+        // Select All goes through the terminal's normal keyboard route and
+        // copies to a named pasteboard so this test preserves the user's clipboard.
+        let selecting = TerminalSession(name: "Select", workingDirectory: "/tmp", scrollbackLimit: 8)
+        let selectView = TerminalView(frame: .zero)
+        selectView.session = selecting
+        selecting.resize(rows: 3, columns: 12)
+        selecting.handleOutput(Array("first  \r\nsecond\r\nthird\r\nlast  ".utf8))
+        let selectionBoard = NSPasteboard.withUniqueName()
+        if let commandA = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: 0, windowNumber: 0, context: nil,
+            characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0
+        ) {
+            selectView.keyDown(with: commandA)
+        }
+        selectView.copySelection(to: selectionBoard)
+        expect(selectionBoard.string(forType: .string) == "first  \nsecond\nthird\nlast  ",
+               "Command-A copies retained history, preserving printed spaces and omitting unused cells")
+        selecting.handleOutput(Array("\u{1B}[?1049hEDITOR".utf8))
+        selectView.selectAll(nil)
+        selectView.copySelection(to: selectionBoard)
+        expect(selectionBoard.string(forType: .string) == "EDITOR",
+               "Select All in a full-screen program excludes parked shell history and empty rows")
+        selectionBoard.releaseGlobally()
+
+        // xterm-256color advertises smir and rmir; line editors use them when
+        // inserting into existing text. Streamed emoji can gain a second cell.
+        let inserting = TerminalSession(name: "Insert", workingDirectory: "/tmp")
+        inserting.resize(rows: 3, columns: 12)
+        inserting.handleOutput(Array("ABCD\u{1B}[2G\u{1B}[4hé界".utf8))
+        expect(inserting.screen.lineText(0).hasPrefix("Aé界BCD"),
+               "ANSI insert mode shifts existing text for both narrow and wide characters")
+        inserting.handleOutput(Array("\u{1B}[4lZ".utf8))
+        expect(inserting.screen.lineText(0).hasPrefix("Aé界ZCD"), "ANSI replace mode resumes overwriting")
+        inserting.handleOutput(Array("\u{1B}[4h\u{1B}[2G❤".utf8))
+        inserting.handleOutput(Array("\u{FE0F}".utf8))
+        expect(inserting.screen.lineText(0).hasPrefix("A❤️é界ZCD"),
+               "a streamed emoji selector in insert mode shifts the next glyph intact")
+        inserting.handleOutput(Array("\u{1B}cABC\u{1B}[2GZ".utf8))
+        expect(inserting.screen.lineText(0).hasPrefix("AZC"), "terminal reset restores replace mode")
 
         // MARK: - Session: confirming the fallback name pins it over a shell title
 

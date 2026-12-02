@@ -167,7 +167,8 @@ nonisolated enum UpdateInstaller {
     }
 
     /// Downloads an update package to `destination`, cancelling the transfer
-    /// once it grows past `maximumSize`. No file remains after a failure.
+    /// once it grows past `maximumSize`. A failure removes only a file
+    /// delivered by this transfer.
     static func downloadArchive(
         from archiveURL: URL,
         to destination: URL,
@@ -188,7 +189,9 @@ nonisolated enum UpdateInstaller {
             destination: destination
         ) { outcome in
             let result = validatedArchive(outcome, maximumSize: maximumSize)
-            if case .failure = result { try? FileManager.default.removeItem(at: destination) }
+            if case .failure = result, let file = outcome.fileURL {
+                try? FileManager.default.removeItem(at: file)
+            }
             completion(result)
         }
     }

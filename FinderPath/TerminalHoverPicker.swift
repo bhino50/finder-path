@@ -11,7 +11,7 @@ import AppKit
 /// transient NSPopover only closes on clicks elsewhere, which would leave a
 /// hover-summoned popover stranded on screen.
 @MainActor
-final class TerminalHoverPickerController {
+final class TerminalHoverPickerController: NSObject, NSPopoverDelegate {
     var onOpenSession: ((TerminalSession) -> Void)?
     var onCloseSession: ((TerminalSession) -> Void)?
 
@@ -48,20 +48,33 @@ final class TerminalHoverPickerController {
         let popover = NSPopover()
         popover.behavior = .transient
         popover.animates = false
+        popover.delegate = self
         popover.contentViewController = makeContentController(sessions: sessions)
         popover.show(relativeTo: statusButton.bounds, of: statusButton, preferredEdge: .minY)
+        guard popover.isShown else { return }
         self.popover = popover
         startProximityTimer()
         startEscapeMonitor()
     }
 
     func dismiss() {
+        let closing = popover
+        stopMonitoring()
+        popover = nil
+        closing?.performClose(nil)
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        guard let closed = notification.object as? NSPopover, closed === popover else { return }
+        stopMonitoring()
+        popover = nil
+    }
+
+    private func stopMonitoring() {
         proximityTimer?.invalidate()
         proximityTimer = nil
         missedProximityChecks = 0
         stopEscapeMonitor()
-        popover?.performClose(nil)
-        popover = nil
     }
 
     /// Escape closes the picker, matching every other transient macOS popover.
@@ -73,8 +86,8 @@ final class TerminalHoverPickerController {
     private func startEscapeMonitor() {
         stopEscapeMonitor()
         escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard event.keyCode == Self.escapeKeyCode else { return event }
-            self?.dismiss()
+            guard let self, self.isShown, event.keyCode == Self.escapeKeyCode else { return event }
+            self.dismiss()
             return nil
         }
     }

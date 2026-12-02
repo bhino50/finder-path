@@ -61,7 +61,8 @@ extension TerminalBridge {
                 else
                     try
                         do script launchCommand in window 1
-                    on error
+                    on error messageText number errorNumber
+                        if errorNumber is not -1728 then error messageText number errorNumber
                         do script launchCommand
                     end try
                 end if
@@ -80,9 +81,9 @@ extension TerminalBridge {
     /// the escapes added below are not themselves doubled.
     static func escapedAppleScriptString(_ value: String) -> String {
         value
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-            .replacingOccurrences(of: "\r", with: "\\r")
-            .replacingOccurrences(of: "\n", with: "\\n")
+            .replacingOccurrences(of: "\\", with: "\\\\", options: .literal)
+            .replacingOccurrences(of: "\"", with: "\\\"", options: .literal)
+            .replacingOccurrences(of: "\r", with: "\\r", options: .literal)
+            .replacingOccurrences(of: "\n", with: "\\n", options: .literal)
     }
 }

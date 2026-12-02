@@ -709,6 +709,8 @@ final class TerminalView: NSView {
 
     private func performCommandShortcut(_ event: NSEvent) {
         switch event.charactersIgnoringModifiers?.lowercased() {
+        case "a":
+            selectAll(nil)
         case "c":
             copySelection()
         case "v":

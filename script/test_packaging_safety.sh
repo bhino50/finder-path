@@ -7,7 +7,7 @@ WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/finderpath-package-tests.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
 FAILURES=0
 
-for scenario in failed-build existing-output; do
+for scenario in failed-build existing-output concurrent-build; do
   FIXTURE="$WORK_DIR/$scenario"
   mkdir -p "$FIXTURE/script" "$FIXTURE/FinderPath.xcodeproj" "$FIXTURE/dist"
   cp "$ROOT_DIR/script/package_release.sh" "$FIXTURE/script/package_release.sh"
@@ -16,6 +16,12 @@ for scenario in failed-build existing-output; do
   printf 'release evidence\n' > "$FIXTURE/dist/verification.json"
   if [[ "$scenario" == existing-output ]]; then
     printf 'existing candidate\n' > "$FIXTURE/dist/FinderPath-9.9-ADHOC-LOCAL-ONLY-NOT-FOR-PUBLIC-RELEASE.dmg"
+  fi
+
+  if [[ "$scenario" == concurrent-build ]]; then
+    mkdir -p "$FIXTURE/.build/PackageDerivedData"
+    echo active > "$FIXTURE/.build/PackageDerivedData/sentinel"
+    /usr/bin/shlock -p "$$" -f "$FIXTURE/.build/package-release.lock"
   fi
 
   # An invalid developer directory forces a deterministic build failure before
@@ -34,6 +40,12 @@ for scenario in failed-build existing-output; do
     echo "FAIL: $scenario erased release evidence" >&2
     FAILURES=$((FAILURES + 1))
   fi
+  if [[ "$scenario" == concurrent-build ]]; then
+    [[ -f "$FIXTURE/.build/PackageDerivedData/sentinel" && -f "$FIXTURE/.build/package-release.lock" ]]
+    /usr/bin/grep -q 'Another FinderPath package build' "$FIXTURE/output.log"
+  else
+    [[ ! -e "$FIXTURE/.build/package-release.lock" ]]
+  fi
   if [[ "$scenario" == existing-output ]]; then
     if [[ "$(cat "$FIXTURE/dist/FinderPath-9.9-ADHOC-LOCAL-ONLY-NOT-FOR-PUBLIC-RELEASE.dmg" 2>/dev/null || true)" != "existing candidate" ]]; then
       echo "FAIL: a repeated build erased its previous artifact" >&2
@@ -47,4 +59,4 @@ for scenario in failed-build existing-output; do
 done
 
 if (( FAILURES > 0 )); then exit 1; fi
-echo "Packaging safety tests passed (2 scenarios)."
+echo "Packaging safety tests passed (3 scenarios)."

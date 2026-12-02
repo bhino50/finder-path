@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // Ordered list of terminal sessions plus JSON persistence of their metadata
 // (id, name, working directory). Scrollback contents are deliberately never
@@ -57,6 +58,11 @@ final class TerminalSessionStore {
 
     private(set) var sessions: [TerminalSession] = []
     var onChange: (() -> Void)?
+    private let metadataURL: URL
+
+    init(metadataURL: URL? = nil) {
+        self.metadataURL = metadataURL ?? Self.persistenceURL()
+    }
 
     /// Resolves the current shell and scrollback settings at session-creation
     /// time. The app installs a preferences-backed provider at launch; the
@@ -107,8 +113,34 @@ final class TerminalSessionStore {
     /// HUP-resistant child remains eligible for escalation after its leader
     /// exits, and quitting with ten terminals open is no slower than with one.
     func terminateAll() {
+        saveLiveWorkingDirectories()
         let terminations = sessions.compactMap { $0.hangUp() }
         PTYProcess.waitForExit(of: terminations, upTo: Self.quitGracePeriod)
+    }
+
+    /// Keep a stalled network folder from holding quit open. Completed local
+    /// lookups still save, and late replies cannot change the saved snapshot.
+    private func saveLiveWorkingDirectories() {
+        let lookups = DispatchGroup()
+        let found = OSAllocatedUnfairLock(initialState: [UUID: String]())
+        for session in sessions {
+            let id = session.id
+            lookups.enter()
+            session.readWorkingDirectory { path in
+                if let path { found.withLock { $0[id] = path } }
+                lookups.leave()
+            }
+        }
+        _ = lookups.wait(timeout: .now() + .milliseconds(200))
+        let paths = found.withLock { $0 }
+        var changed = false
+        for session in sessions {
+            if let path = paths[session.id], path != session.workingDirectory {
+                session.workingDirectory = path
+                changed = true
+            }
+        }
+        if changed { persist() }
     }
 
     /// Long enough for a shell to run its exit traps, short enough that quit
@@ -129,7 +161,7 @@ final class TerminalSessionStore {
     // MARK: - Persistence
 
     func loadPersistedSessions() {
-        let url = Self.persistenceURL()
+        let url = metadataURL
         // Upgrade permissions before decoding so an empty or corrupt legacy
         // file cannot keep exposing working-directory metadata to other local
         // accounts until the user happens to add or remove a session.
@@ -161,7 +193,7 @@ final class TerminalSessionStore {
                 hasCustomName: session.hasCustomName
             )
         }
-        let url = Self.persistenceURL()
+        let url = metadataURL
         do {
             let directory = url.deletingLastPathComponent()
             try FileManager.default.createDirectory(

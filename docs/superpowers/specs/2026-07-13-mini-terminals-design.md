@@ -1,7 +1,7 @@
 # Mini Terminals — Design Spec
 
 Date: 2026-07-13
-Status: Approved by Brandon (menu bar terminal sessions, cmux-style)
+Status: Approved design for menu bar terminal sessions
 
 ## Goal
 

@@ -18,6 +18,7 @@ struct TerminalScreen {
     private(set) var bracketedPaste = false
     private(set) var applicationCursorKeys = false
     private(set) var autowrap = true
+    private var insertMode = false
     private(set) var title = ""
 
     private var grid: [TerminalLine]
@@ -213,7 +214,7 @@ struct TerminalScreen {
         case .deleteLines(let amount):
             deleteLines(amount)
         case .insertCharacters(let amount):
-            insertCharacters(amount)
+            insertCharacters(amount, at: cursorColumn)
         case .deleteCharacters(let amount):
             deleteCharacters(amount)
         case .eraseCharacters(let amount):
@@ -287,6 +288,7 @@ struct TerminalScreen {
         bracketedPaste = false
         applicationCursorKeys = false
         autowrap = true
+        insertMode = false
         title = ""
         regionTop = 0
         regionBottom = rows - 1
@@ -321,6 +323,7 @@ struct TerminalScreen {
             lineFeed()
         }
 
+        if insertMode { insertCharacters(width, at: cursorColumn) }
         discardHiddenColumns(in: cursorRow)
         clearGlyph(atRow: cursorRow, column: cursorColumn)
         let printStyle = style ?? brush
@@ -491,6 +494,7 @@ struct TerminalScreen {
                 }
                 return true
             }
+            if insertMode { insertCharacters(1, at: continuationColumn) }
             clearGlyph(atRow: cursorRow, column: continuationColumn)
             grid[cursorRow][continuationColumn] = .continuation(with: grid[cursorRow][column].style)
             if cursorColumn == continuationColumn {
@@ -704,12 +708,12 @@ struct TerminalScreen {
         pendingWrap = false
     }
 
-    private mutating func insertCharacters(_ amount: Int) {
+    private mutating func insertCharacters(_ amount: Int, at column: Int) {
         discardHiddenColumns(in: cursorRow)
-        let count = min(max(amount, 1), columns - cursorColumn)
+        let count = min(max(amount, 1), columns - column)
         var line = grid[cursorRow]
         line.cells.removeLast(count)
-        line.cells.insert(contentsOf: Array(repeating: blankCell, count: count), at: cursorColumn)
+        line.cells.insert(contentsOf: Array(repeating: blankCell, count: count), at: column)
         grid[cursorRow] = line
         normalizeWideCells(in: cursorRow)
     }
@@ -754,6 +758,8 @@ struct TerminalScreen {
         case .autowrap:
             if enabled != autowrap { pendingWrap = false }
             autowrap = enabled
+        case .insert:
+            insertMode = enabled
         case .bracketedPaste:
             bracketedPaste = enabled
         case .cursorVisible:

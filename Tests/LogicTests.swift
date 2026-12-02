@@ -644,6 +644,11 @@ struct FinderPathLogicTests {
         expect(!RemoteServers.isValidTarget("@"), "empty user and host should be rejected")
         expect(!RemoteServers.isValidTarget("ssh host"), "whitespace should be rejected")
 
+        expect(RemoteServers.connectionTarget("saved@host", userOverride: "") == "saved@host", "an empty SSH user keeps the saved account")
+        expect(RemoteServers.connectionTarget("saved@host", userOverride: " alternate ") == "alternate@host", "an explicit SSH user replaces the saved account for this connection")
+        expect(RemoteServers.connectionTarget("::1", userOverride: "admin") == "admin@::1", "user overrides preserve an IPv6 host")
+        expect(RemoteServers.connectionTarget("host", userOverride: "first last") == nil, "an invalid SSH user cannot produce a target")
+
         let servers = [
             RemoteServer(name: "Dev", target: "admin@dev.example.com"),
             RemoteServer(name: "Local", target: "localhost")
@@ -767,10 +772,22 @@ struct FinderPathLogicTests {
         )
         expect(decodedStatus.failure == nil, "valid Tailscale status has no typed failure")
 
-        let noState = TailscaleBridge.decodeStatus(Data(#"{"BackendState":"NoState"}"#.utf8))
-        expect(noState.backend == .needsLogin, "NoState maps to the sign-in-required state")
-        let stopped = TailscaleBridge.decodeStatus(Data(#"{"BackendState":"Starting"}"#.utf8))
-        expect(stopped.backend == .stopped, "non-running daemon states map to stopped")
+        let peerFallbacks = TailscaleBridge.decodeStatus(Data(#"{"BackendState":"Running","Peer":{"one":{"TailscaleIPs":["100.64.0.7"]},"two":{"HostName":"Desk Mac","TailscaleIPs":["100.64.0.8"]}}}"#.utf8))
+        for device in peerFallbacks.devices {
+            expect(RemoteConnectionSelection.target(for: "ts:\(device.id)", servers: [], visibleDevices: peerFallbacks.devices) == device.address, "a nameless peer or a display name with spaces connects to its displayed address")
+        }
+        expect(peerFallbacks.devices.contains { $0.name == "100.64.0.7" }, "a nameless peer displays its real address")
+        let vpnStates: [(String, TailscaleStatus.Backend, Bool)] = [
+            ("Running", .running, true), ("Stopped", .stopped, true),
+            ("Starting", .starting, false), ("NoState", .noState, false), ("NeedsLogin", .needsLogin, false),
+            ("NeedsMachineAuth", .needsMachineAuth, false), ("InUseOtherUser", .inUseOtherUser, false),
+            ("FutureState", .unavailable, false)
+        ]
+        for (state, expectedBackend, canToggle) in vpnStates {
+            let decoded = TailscaleBridge.decodeStatus(Data(#"{"BackendState":"\#(state)"}"#.utf8))
+            expect(decoded.backend == expectedBackend, "Tailscale's \(state) state retains its meaning")
+            expect(decoded.backend.canToggleVPN == canToggle, "the VPN toggle matches Tailscale's \(state) state")
+        }
         expect(
             TailscaleBridge.decodeStatus(Data(#"{"Peer":{}}"#.utf8)).failure == .malformedStatus,
             "a status payload without BackendState fails as malformed"
@@ -1097,7 +1114,7 @@ struct FinderPathLogicTests {
         // Outside the quoted arguments only plain words may remain: `if`/`fi`,
         // `&&`, and `${...}` are what fish and tcsh reject.
         let agentCommand = TerminalBridge.agentLaunchCommand(
-            displayName: "Claude", executable: "/Users/u/.local/bin/claude", directoryPath: "/Users/u/it's a\\dir!"
+            displayName: "Claude", executable: "/example/u/.local/bin/claude", directoryPath: "/example/u/it's a\\dir!"
         )
         var unquotedAgentText = ""
         var insideQuotes = false
@@ -1150,6 +1167,44 @@ struct FinderPathLogicTests {
         // Hovering the status item quick-picks an open terminal session. The
         // picker must never appear when disabled, when there is nothing to
         // pick, or when the menu or terminal panel already owns the screen.
+        let display = CGRect(x: -800, y: 30, width: 800, height: 600)
+        let largeWindow = CGRect(x: 0, y: 0, width: 1600, height: 900)
+        expect(WindowPresentation.presentationFrame(for: largeWindow, on: display, resizable: true) == display,
+               "a resizable window fits a smaller secondary screen")
+        let fixed = WindowPresentation.presentationFrame(for: largeWindow, on: display, resizable: false)
+        expect(fixed.minX == display.minX && fixed.maxY == display.maxY && fixed.size == largeWindow.size,
+               "an oversized fixed window keeps its title bar reachable")
+        let small = WindowPresentation.presentationFrame(for: CGRect(x: 0, y: 0, width: 400, height: 300),
+                                                        on: display, resizable: true)
+        expect(small.midX == display.midX && small.midY == display.midY, "smaller windows center on the active display")
+
+        let settingsSuite = "FinderPath.SettingsTest.\(UUID())"
+        let settings = UserDefaults(suiteName: settingsSuite)!
+        FinderPathPreferences.registerDefaults(in: settings)
+        settings.set(false, forKey: FinderPathPreferences.showRecentPathsItemKey)
+        settings.set("/bin/sh", forKey: FinderPathPreferences.terminalShellOverrideKey)
+        settings.set(true, forKey: FinderPathPreferences.allowExternalLaunchURLsKey)
+        settings.set("saved-server", forKey: FinderPathPreferences.remoteServersKey)
+        settings.set(true, forKey: FinderPathPreferences.completedWelcomeKey)
+        settings.set(false, forKey: FinderPathPreferences.showAllTailscaleDevicesKey)
+        FinderPathPreferences.resetSettings(in: settings)
+        expect(settings.bool(forKey: FinderPathPreferences.showRecentPathsItemKey), "reset restores menu visibility")
+        expect(settings.string(forKey: FinderPathPreferences.terminalShellOverrideKey) == "", "reset restores the login shell")
+        expect(!settings.bool(forKey: FinderPathPreferences.allowExternalLaunchURLsKey), "reset restores shortcut opt-in")
+        expect(settings.string(forKey: FinderPathPreferences.remoteServersKey) == "saved-server", "reset preserves saved servers")
+        expect(settings.bool(forKey: FinderPathPreferences.completedWelcomeKey), "reset preserves onboarding completion")
+        expect(!settings.bool(forKey: FinderPathPreferences.showAllTailscaleDevicesKey), "reset preserves the saved connection filter")
+        settings.removePersistentDomain(forName: settingsSuite)
+        for invalidSize in [Double.nan, .infinity, -.infinity] {
+            expect(FinderPathPreferences.boundedSize(invalidSize, in: 9...24, defaultValue: 12) == 12,
+                   "non-finite font sizes render using the default")
+        }
+        expect(FinderPathPreferences.boundedSize(.greatestFiniteMagnitude, in: 300...560, defaultValue: 380) == 560,
+               "oversized header width fits the slider")
+        expect(FinderPathPreferences.boundedScrollback(.min) == 100, "scrollback respects its minimum")
+        expect(FinderPathPreferences.boundedScrollback(.max) == 20_000, "scrollback respects its maximum")
+        expect(FinderPathPreferences.boundedScrollback(235) == 235, "exact scrollback entries remain valid")
+
         let hoverKey = FinderPathPreferences.hoverShowsTerminalsKey
         UserDefaults.standard.removeObject(forKey: hoverKey)
         FinderPathPreferences.registerDefaults()
@@ -1257,9 +1312,9 @@ struct FinderPathLogicTests {
             FinderBridge.interpretScriptResult(
                 terminationStatus: 0,
                 timedOut: false,
-                stdout: "/Users/demo/Documents\n",
+                stdout: "/example/demo/Documents\n",
                 stderr: ""
-            ).path == "/Users/demo/Documents",
+            ).path == "/example/demo/Documents",
             "successful query should remove the osascript record terminator"
         )
         expect(
@@ -1304,11 +1359,18 @@ struct FinderPathLogicTests {
             "Finder permission denial must be typed separately from operational failures"
         )
 
+        let eventTimeout = FinderBridge.interpretScriptResult(
+            terminationStatus: 1, timedOut: false, stdout: "",
+            stderr: "execution error: Finder got an error: AppleEvent timed out. (-1712)"
+        )
+        expect(eventTimeout.failure == .timedOut && eventTimeout.path == FinderBridge.finderStalledMessage,
+               "Finder's own timeout receives the same actionable message as the process deadline")
+
         let failedFinderResult = FinderBridge.interpretScriptResult(
                 terminationStatus: 1,
                 timedOut: false,
                 stdout: "",
-                stderr: "execution error: Finder got an error: AppleEvent timed out. (-1712)"
+                stderr: "execution error: Finder got an error: An object could not be found. (-1728)"
             )
         expect(
             failedFinderResult.path.hasPrefix("Finder AppleScript error:"),
@@ -1333,19 +1395,19 @@ struct FinderPathLogicTests {
         let windowResult = FinderBridge.interpretScriptResult(
             terminationStatus: 0,
             timedOut: false,
-            stdout: "window\n/Users/demo/Documents\n",
+            stdout: "window\n/example/demo/Documents\n",
             stderr: ""
         )
-        expect(windowResult.path == "/Users/demo/Documents", "a window-tagged result returns the path")
+        expect(windowResult.path == "/example/demo/Documents", "a window-tagged result returns the path")
         expect(!windowResult.isFallback, "a real Finder window is not a fallback")
 
         let fallbackResult = FinderBridge.interpretScriptResult(
             terminationStatus: 0,
             timedOut: false,
-            stdout: "fallback\n/Users/demo/Desktop\n",
+            stdout: "fallback\n/example/demo/Desktop\n",
             stderr: ""
         )
-        expect(fallbackResult.path == "/Users/demo/Desktop", "a fallback-tagged result still returns the path")
+        expect(fallbackResult.path == "/example/demo/Desktop", "a fallback-tagged result still returns the path")
         expect(fallbackResult.isFallback, "a desktop substitution is marked as a fallback")
 
         // Output with no tag must still work, so the function stays correct if
@@ -1353,10 +1415,10 @@ struct FinderPathLogicTests {
         let untaggedResult = FinderBridge.interpretScriptResult(
             terminationStatus: 0,
             timedOut: false,
-            stdout: "/Users/demo/Documents\n",
+            stdout: "/example/demo/Documents\n",
             stderr: ""
         )
-        expect(untaggedResult.path == "/Users/demo/Documents", "untagged output is read as a plain path")
+        expect(untaggedResult.path == "/example/demo/Documents", "untagged output is read as a plain path")
         expect(!untaggedResult.isFallback, "untagged output is not treated as a fallback")
 
         // A folder name may legally contain a newline on APFS, so only the
@@ -1638,6 +1700,12 @@ struct FinderPathLogicTests {
             RecentPathsLogic.menuTitles(for: clashingNames) == ["api/src", "web/src", "docs"],
             "clashing names gain their parent on every occurrence, others stay bare"
         )
+
+        let nestedClashes = ["/one/project/src", "/two/project/src", "/var/lib/src", "/src", "/"]
+            .map { RecentPath(path: $0, lastVisited: visitDate) }
+        expect(RecentPathsLogic.menuTitles(for: nestedClashes)
+            == ["one/project/src", "two/project/src", "lib/src", "/src", "/"],
+            "recent paths use enough parent components to distinguish even matching parent names")
 
         expect(RecentPathsLogic.decode(Data("not json".utf8)).isEmpty, "corrupt history decodes to empty")
         expect(RecentPathsLogic.decode(Data()).isEmpty, "an empty file decodes to empty")

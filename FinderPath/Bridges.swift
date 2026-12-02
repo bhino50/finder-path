@@ -1,6 +1,4 @@
 import AppKit
-import Darwin
-import os
 
 /// The outcome of one Finder query. `isFallback` is true whenever the path did
 /// not come from a real Finder window — an error, a timeout, or the desktop
@@ -57,6 +55,8 @@ nonisolated enum FinderBridge {
             if (count of Finder windows) > 0 then
                 try
                     set finderPath to POSIX path of (target of front Finder window as alias)
+                on error messageText number errorNumber
+                    if errorNumber is -1712 or errorNumber is -1743 then error messageText number errorNumber
                 end try
             end if
             if finderPath is not missing value then
@@ -64,6 +64,8 @@ nonisolated enum FinderBridge {
             end if
             try
                 set finderPath to POSIX path of (insertion location as alias)
+            on error messageText number errorNumber
+                if errorNumber is -1712 or errorNumber is -1743 then error messageText number errorNumber
             end try
             if finderPath is missing value then
                 set finderPath to POSIX path of (path to desktop folder as alias)
@@ -95,72 +97,27 @@ nonisolated enum FinderBridge {
     }
 
     private static func executePathQuery() -> FinderPathQueryResult {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-e", pathQuerySource]
-        let stdoutPipe = Pipe()
-        let stderrPipe = Pipe()
-        process.standardOutput = stdoutPipe
-        process.standardError = stderrPipe
-
-        do {
-            try process.run()
-        } catch {
-            return FinderPathQueryResult(
-                path: "Finder AppleScript error: \(error.localizedDescription)",
-                isFallback: true,
-                failure: .queryFailed
-            )
-        }
-
-        // Terminating the child closes its pipe ends, so the reads below also
-        // unblock when the watchdog fires.
-        let timedOutFlag = OSAllocatedUnfairLock(initialState: false)
-        let forceKill = DispatchWorkItem {
-            if process.isRunning {
-                Darwin.kill(process.processIdentifier, SIGKILL)
-            }
-        }
-        let watchdog = DispatchWorkItem {
-            timedOutFlag.withLock { $0 = true }
-            process.terminate()
-            // SIGTERM should be enough for osascript, but a wedged child must
-            // not turn an advertised eight-second timeout into an infinite one.
-            DispatchQueue.global(qos: .userInitiated)
-                .asyncAfter(deadline: .now() + 1, execute: forceKill)
-        }
-        DispatchQueue.global(qos: .userInitiated)
-            .asyncAfter(deadline: .now() + queryTimeoutSeconds, execute: watchdog)
-
-        // Drain both pipes concurrently. Reading stdout to EOF and only then
-        // reading stderr can still deadlock when the child fills stderr while
-        // the parent is waiting for stdout to close.
-        let reads = DispatchGroup()
-        let stdoutData = OSAllocatedUnfairLock(initialState: Data())
-        let stderrData = OSAllocatedUnfairLock(initialState: Data())
-        reads.enter()
-        DispatchQueue.global(qos: .userInitiated).async {
-            let data = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-            stdoutData.withLock { $0 = data }
-            reads.leave()
-        }
-        reads.enter()
-        DispatchQueue.global(qos: .userInitiated).async {
-            let data = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-            stderrData.withLock { $0 = data }
-            reads.leave()
-        }
-        process.waitUntilExit()
-        watchdog.cancel()
-        forceKill.cancel()
-        reads.wait()
-
-        return interpretScriptResult(
-            terminationStatus: process.terminationStatus,
-            timedOut: timedOutFlag.withLock { $0 },
-            stdout: String(decoding: stdoutData.withLock { $0 }, as: UTF8.self),
-            stderr: String(decoding: stderrData.withLock { $0 }, as: UTF8.self)
+        let outcome = BoundedProcessRunner.run(
+            executable: "/usr/bin/osascript",
+            arguments: ["-e", pathQuerySource],
+            limits: .init(timeout: queryTimeoutSeconds, maximumStandardOutputBytes: 64 * 1024,
+                          maximumStandardErrorBytes: 8 * 1024)
         )
+        switch outcome {
+        case .exited(let status, let output):
+            guard !output.standardOutputWasTruncated else {
+                return FinderPathQueryResult(path: "Finder AppleScript error: The returned path was too long.",
+                                             isFallback: true, failure: .queryFailed)
+            }
+            return interpretScriptResult(terminationStatus: status, timedOut: false,
+                                         stdout: String(decoding: output.standardOutput, as: UTF8.self),
+                                         stderr: String(decoding: output.standardError, as: UTF8.self))
+        case .timedOut:
+            return FinderPathQueryResult(path: finderStalledMessage, isFallback: true, failure: .timedOut)
+        case .executableNotFound, .launchFailed:
+            return FinderPathQueryResult(path: "Finder AppleScript error: Could not run osascript.",
+                                         isFallback: true, failure: .queryFailed)
+        }
     }
 
     /// Maps an osascript run onto the path-or-error strings the UI expects.
@@ -181,10 +138,10 @@ nonisolated enum FinderBridge {
                 return parsed
             }
         }
-        if timedOut {
+        let errorText = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        if timedOut || (terminationStatus != 0 && errorText.hasSuffix("(-1712)")) {
             return FinderPathQueryResult(path: finderStalledMessage, isFallback: true, failure: .timedOut)
         }
-        let errorText = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         if errorText.contains(automationDeniedErrorCode) {
             return FinderPathQueryResult(
                 path: permissionDeniedMessage,
@@ -279,9 +236,9 @@ actor AgentAvailabilityCache {
         self.resolver = resolver
     }
 
-    func availability(for request: AgentAvailabilityRequest) async -> AgentAvailability {
+    func availability(for request: AgentAvailabilityRequest, forceRefresh: Bool = false) async -> AgentAvailability {
         if let task = inFlight[request] { return await task.value }
-        if let result = cached[request], Date().timeIntervalSince(result.fetchedAt) < maximumAge {
+        if !forceRefresh, let result = cached[request], Date().timeIntervalSince(result.fetchedAt) < maximumAge {
             return result.availability
         }
         // Each production worker has a process timeout. Also cap distinct
@@ -433,19 +390,20 @@ nonisolated enum AgentLauncher {
     static func checkAvailability(
         for executable: String,
         defaultExecutable: String? = nil,
-        fallbackPaths: [String] = []
+        fallbackPaths: [String] = [],
+        forceRefresh: Bool = false
     ) async -> AgentAvailability {
         await availabilityCache.availability(for: AgentAvailabilityRequest(
             executable: executable, defaultExecutable: defaultExecutable, fallbackPaths: fallbackPaths
-        ))
+        ), forceRefresh: forceRefresh)
     }
 
     static func checkAvailability(
-        for requests: [String: AgentAvailabilityRequest]
+        for requests: [String: AgentAvailabilityRequest], forceRefresh: Bool = false
     ) async -> [String: AgentAvailability] {
         await withTaskGroup(of: (String, AgentAvailability).self) { group in
             for (key, request) in requests {
-                group.addTask { (key, await availabilityCache.availability(for: request)) }
+                group.addTask { (key, await availabilityCache.availability(for: request, forceRefresh: forceRefresh)) }
             }
             var results: [String: AgentAvailability] = [:]
             for await (key, availability) in group { results[key] = availability }
@@ -554,7 +512,7 @@ enum TerminalBridge {
 
     static func openCmux(at path: String, completion: @escaping (String?) -> Void) {
         let directoryPath = URL(fileURLWithPath: path, isDirectory: true).path
-        Task.detached {
+        Task { @MainActor in
             let availability = await AgentLauncher.checkAvailability(
                 for: "cmux", fallbackPaths: [cmuxBundleExecutablePath]
             )
@@ -562,17 +520,11 @@ enum TerminalBridge {
                 completion("cmux CLI could not be found. Install cmux or reconnect the volume that contains it.")
                 return
             }
-            let task = Process()
-            task.executableURL = URL(fileURLWithPath: cmuxPath)
-            task.arguments = [directoryPath]
-            task.standardOutput = FileHandle.nullDevice
-            task.standardError = FileHandle.nullDevice
-            do {
-                try task.run()
-                completion(nil)
-            } catch {
-                completion("Could not open cmux: \(error.localizedDescription)")
-            }
+            let failure = await Task.detached {
+                runLauncherCommand(executable: cmuxPath, arguments: [directoryPath],
+                                   displayName: "cmux", postExitDescendants: .preserve)
+            }.value
+            completion(failure)
         }
     }
 
@@ -721,40 +673,47 @@ enum TerminalBridge {
     /// the user indefinitely. Every caller is main-actor isolated, so this
     /// froze the entire app, including PTY rendering in every open built-in
     /// terminal. Running osascript in a subprocess off the main thread is the
-    /// same approach FinderBridge.fetchCurrentPath already uses, for the same
-    /// reason. The completion may run off the main actor, matching the
-    /// contract openGhostty/openSSHInGhostty already have.
+    /// same approach FinderBridge.fetchCurrentPath already uses.
     private static func runTerminalScript(
         command: String,
         completion: @escaping (String?) -> Void
     ) {
         let source = terminalLaunchScriptSource(command: command)
 
-        Task.detached {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-            process.arguments = ["-e", source]
-            let errorPipe = Pipe()
-            process.standardOutput = FileHandle.nullDevice
-            process.standardError = errorPipe
+        Task { @MainActor in
+            let failure = await Task.detached {
+                runLauncherCommand(executable: "/usr/bin/osascript", arguments: ["-e", source],
+                                   displayName: "Terminal")
+            }.value
+            completion(failure)
+        }
+    }
 
-            do {
-                try process.run()
-            } catch {
-                completion("Could not run the Terminal launch script: \(error.localizedDescription)")
-                return
-            }
-
-            // Drain before waiting so a full pipe buffer cannot deadlock exit.
-            let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            guard process.terminationStatus != 0 else {
-                completion(nil)
-                return
-            }
-            let detail = String(decoding: errorData, as: UTF8.self)
+    /// A launcher can start successfully and still reject the folder or Apple
+    /// event. Read its exit status and a bounded diagnostic before reporting.
+    nonisolated static func runLauncherCommand(
+        executable: String,
+        arguments: [String],
+        displayName: String,
+        timeout: TimeInterval = 45,
+        postExitDescendants: BoundedProcessRunner.PostExitDescendants = .terminate
+    ) -> String? {
+        let outcome = BoundedProcessRunner.run(executable: executable, arguments: arguments,
+                                               limits: .init(timeout: timeout, maximumStandardOutputBytes: 0,
+                                                             maximumStandardErrorBytes: 4096),
+                                               postExitDescendants: postExitDescendants)
+        switch outcome {
+        case .exited(let status, let output):
+            guard status != 0 else { return nil }
+            let detail = String(decoding: output.standardError, as: UTF8.self)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            completion("Terminal AppleScript error: \(detail.isEmpty ? "the script failed." : detail)")
+            return detail.isEmpty ? "\(displayName) launcher exited with status \(status)." : detail
+        case .timedOut:
+            return "\(displayName) did not confirm the launch in time. Check its windows before trying again."
+        case .executableNotFound:
+            return "The \(displayName) launcher could not be found."
+        case .launchFailed(let message):
+            return message
         }
     }
 

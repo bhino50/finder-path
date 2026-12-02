@@ -1,3 +1,5 @@
+// Swift embeds this filename in Debug closure-lifetime checks independently of prefix mapping.
+#sourceLocation(file: "FinderPath/Terminal/PTYProcess.swift", line: 3)
 import Darwin
 import Foundation
 
@@ -90,6 +92,22 @@ nonisolated final class PTYProcess: @unchecked Sendable {
     private(set) var isRunning: Bool {
         get { stateQueue.sync { runningFlag } }
         set { stateQueue.sync { runningFlag = newValue } }
+    }
+
+    /// Read the local shell's directory, even when an interactive child such
+    /// as ssh owns the foreground. Kernel path lookup can touch a network
+    /// volume, so callers run this off-main and it never holds the state queue.
+    func currentShellDirectory() -> String? {
+        let pid = stateQueue.sync { runningFlag && !terminatingFlag ? childPID : -1 }
+        guard pid > 0 else { return nil }
+        var info = proc_vnodepathinfo()
+        let size = Int32(MemoryLayout.size(ofValue: info))
+        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size,
+              stateQueue.sync(execute: { runningFlag && childPID == pid }) else { return nil }
+        return withUnsafeBytes(of: &info.pvi_cdir.vip_path) { bytes in
+            guard bytes.first == UInt8(ascii: "/") else { return nil }
+            return String(bytes: bytes.prefix { $0 != 0 }, encoding: .utf8)
+        }
     }
 
     init(

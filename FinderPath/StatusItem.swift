@@ -42,14 +42,7 @@ final class StatusItemController: NSObject {
     private lazy var terminalPanelController = TerminalPanelController(
         store: .shared,
         newSessionDirectory: { [weak self] in
-            guard let self else { return nil }
-            // A right-click shows the panel and starts a refresh at the same
-            // time; read the folder only once that refresh has settled.
-            await self.state.waitForRefresh()
-            let candidate = self.state.hasCopyablePath
-                ? self.state.actionTargetCandidate()
-                : NSHomeDirectory()
-            return await self.state.validatedActionTarget(candidate)
+            await self?.state.directoryForNewTerminal()
         }
     )
 
@@ -229,12 +222,12 @@ final class StatusItemController: NSObject {
         ]
     }
 
-    private func refreshLauncherAvailability() {
+    private func refreshLauncherAvailability(forceRefresh: Bool = false) {
         let requests = launcherRequests()
         let generation = launcherAvailability.begin(requests)
         launcherAvailabilityTask?.cancel()
         launcherAvailabilityTask = Task { @MainActor [weak self] in
-            let results = await AgentLauncher.checkAvailability(for: requests)
+            let results = await AgentLauncher.checkAvailability(for: requests, forceRefresh: forceRefresh)
             guard !Task.isCancelled, let self,
                   self.launcherAvailability.complete(results, generation: generation) else { return }
             self.rebuildTrackedMenuIfNeeded()
@@ -280,7 +273,7 @@ final class StatusItemController: NSObject {
             pathItem.view = PathMenuHeaderView(
                 path: isPermissionDenied
                     ? "Finder access needed"
-                    : FinderPathPreferences.displayPath(for: state.currentPath),
+                    : state.currentPath,
                 // An empty path means the fetch is still in flight — show the
                 // placeholder in the normal color, not as an error.
                 isError: !state.currentPath.isEmpty && !state.hasCopyablePath
@@ -543,7 +536,9 @@ final class StatusItemController: NSObject {
 
     private func openSettings() {
         if settingsWindowController == nil {
-            settingsWindowController = SettingsWindowController()
+            settingsWindowController = SettingsWindowController(onOpenConnections: { [weak self] in
+                self?.openRemoteConnectionWindow()
+            })
         }
 
         settingsWindowController?.presentOnActiveScreen()
@@ -572,7 +567,7 @@ final class StatusItemController: NSObject {
     }
 
     @objc private func refreshMenuItem() {
-        refreshLauncherAvailability()
+        refreshLauncherAvailability(forceRefresh: true)
         state.refresh { [weak self] in
             self?.rebuildTrackedMenuIfNeeded()
         }

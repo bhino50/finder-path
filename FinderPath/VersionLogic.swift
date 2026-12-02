@@ -77,7 +77,9 @@ nonisolated enum UpdateChecker {
             maximumSize: maximumManifestSize,
             destination: destination
         ) { outcome in
-            defer { try? FileManager.default.removeItem(at: destination) }
+            defer {
+                if let file = outcome.fileURL { try? FileManager.default.removeItem(at: file) }
+            }
             completion(checkResult(from: outcome))
         }
     }
@@ -180,22 +182,30 @@ nonisolated enum UpdateChecker {
         guard parsedVersion(version) != nil else { return nil }
 
         let assets = (json["assets"] as? [[String: Any]]) ?? []
-        let dmgURL = assets
-            .first { (($0["name"] as? String) ?? "").hasSuffix(".dmg") }
-            .flatMap { $0["browser_download_url"] as? String }
-            .flatMap { httpsURL(from: $0) }
-        let zipURL = assets
-            .first { (($0["name"] as? String) ?? "").hasSuffix(".zip") }
-            .flatMap { $0["browser_download_url"] as? String }
-            .flatMap { httpsURL(from: $0) }
+        let archives = assets.compactMap { asset -> (name: String, url: URL)? in
+            guard let rawName = asset["name"] as? String,
+                  let url = httpsURL(from: asset["browser_download_url"] as? String) else { return nil }
+            let name = rawName.lowercased()
+            let ext = url.pathExtension.lowercased()
+            guard ["zip", "dmg"].contains(ext), name.hasSuffix(".\(ext)"),
+                  !name.contains("not-for-public-release") else { return nil }
+            return (name, url)
+        }
+        // A release may also include diagnostics and source archives. Prefer
+        // the packages produced by our release script regardless of asset order.
+        let prefix = "finderpath-\(version.lowercased())"
+        let releaseZip = archives.first { $0.name == "\(prefix)-macos13-notarized.zip" }?.url
+        let releaseDMG = archives.first { $0.name == "\(prefix).dmg" }?.url
+        let zipURL = archives.first { $0.name.hasSuffix(".zip") }?.url
+        let dmgURL = archives.first { $0.name.hasSuffix(".dmg") }?.url
         let pageURL = httpsURL(from: json["html_url"] as? String)
 
         let notes = (json["body"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
 
         return UpdateManifest(
             latestVersion: version,
-            downloadURL: dmgURL ?? zipURL ?? pageURL,
-            archiveURL: zipURL ?? dmgURL,
+            downloadURL: releaseDMG ?? releaseZip ?? dmgURL ?? zipURL ?? pageURL,
+            archiveURL: releaseZip ?? releaseDMG ?? zipURL ?? dmgURL,
             releaseNotes: notes?.isEmpty == false ? notes : nil
         )
     }
