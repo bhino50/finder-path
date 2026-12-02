@@ -110,6 +110,14 @@ final class TerminalMenuRowView: NSView {
 }
 
 final class PathMenuHeaderView: NSView {
+    // NSTextField reports its displayed string even after setAccessibilityValue.
+    // The complete path stays available when the visual format is compact.
+    private final class PathLabel: NSTextField {
+        override func accessibilityValue() -> String? {
+            toolTip ?? super.accessibilityValue()
+        }
+    }
+
     init(path: String, isError: Bool) {
         super.init(frame: NSRect(x: 0, y: 0, width: FinderPathPreferences.menuHeaderWidth, height: 54))
 
@@ -118,14 +126,14 @@ final class PathMenuHeaderView: NSView {
         titleLabel.textColor = .secondaryLabelColor
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let pathLabel = NSTextField(labelWithString: path.isEmpty ? "Fetching Finder path..." : path)
+        let displayPath = isError ? path : FinderPathPreferences.displayPath(for: path)
+        let pathLabel = PathLabel(labelWithString: path.isEmpty ? "Fetching Finder path..." : displayPath)
         pathLabel.font = .monospacedSystemFont(ofSize: FinderPathPreferences.pathFontSize, weight: .regular)
         pathLabel.textColor = isError ? .systemRed : .labelColor
         pathLabel.lineBreakMode = FinderPathPreferences.pathLineBreakMode
         pathLabel.maximumNumberOfLines = 1
-        pathLabel.toolTip = path
+        pathLabel.toolTip = path.isEmpty ? nil : path
         pathLabel.setAccessibilityLabel(FinderPathPreferences.menuHeaderTitle)
-        pathLabel.setAccessibilityValue(path)
         pathLabel.translatesAutoresizingMaskIntoConstraints = false
 
         addSubview(titleLabel)

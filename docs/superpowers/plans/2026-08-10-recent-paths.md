@@ -63,19 +63,19 @@ Add to `Tests/LogicTests.swift`, immediately after the existing `interpretScript
         let windowResult = FinderBridge.interpretScriptResult(
             terminationStatus: 0,
             timedOut: false,
-            stdout: "window\n/Users/demo/Documents\n",
+            stdout: "window\n/Example/Documents\n",
             stderr: ""
         )
-        expect(windowResult.path == "/Users/demo/Documents", "a window-tagged result returns the path")
+        expect(windowResult.path == "/Example/Documents", "a window-tagged result returns the path")
         expect(!windowResult.isFallback, "a real Finder window is not a fallback")
 
         let fallbackResult = FinderBridge.interpretScriptResult(
             terminationStatus: 0,
             timedOut: false,
-            stdout: "fallback\n/Users/demo/Desktop\n",
+            stdout: "fallback\n/Example/Desktop\n",
             stderr: ""
         )
-        expect(fallbackResult.path == "/Users/demo/Desktop", "a fallback-tagged result still returns the path")
+        expect(fallbackResult.path == "/Example/Desktop", "a fallback-tagged result still returns the path")
         expect(fallbackResult.isFallback, "a desktop substitution is marked as a fallback")
 
         // Output with no tag must still work, so the function stays correct if
@@ -83,10 +83,10 @@ Add to `Tests/LogicTests.swift`, immediately after the existing `interpretScript
         let untaggedResult = FinderBridge.interpretScriptResult(
             terminationStatus: 0,
             timedOut: false,
-            stdout: "/Users/demo/Documents\n",
+            stdout: "/Example/Documents\n",
             stderr: ""
         )
-        expect(untaggedResult.path == "/Users/demo/Documents", "untagged output is read as a plain path")
+        expect(untaggedResult.path == "/Example/Documents", "untagged output is read as a plain path")
         expect(!untaggedResult.isFallback, "untagged output is not treated as a fallback")
 
         // A folder name may legally contain a newline on APFS, so only the
@@ -119,9 +119,9 @@ Then update the six pre-existing `interpretScriptResult` assertions (lines ~191-
             FinderBridge.interpretScriptResult(
                 terminationStatus: 0,
                 timedOut: false,
-                stdout: "/Users/demo/Documents\n",
+                stdout: "/Example/Documents\n",
                 stderr: ""
-            ).path == "/Users/demo/Documents",
+            ).path == "/Example/Documents",
             "successful query should return the trimmed path"
         )
         expect(

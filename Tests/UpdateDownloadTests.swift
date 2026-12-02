@@ -68,6 +68,30 @@ private final class StubUpdateServer: URLProtocol {
             stream(bytes: route.dropFirst().first.flatMap { Int($0) } ?? 0, declaresLength: route.first == "sized")
         case "manifest":
             respond(status: 200, body: Data(#"{"version":"99.0"}"#.utf8))
+        case "mixed-release":
+            let release = """
+            {
+              "tag_name": "v99.0",
+              "assets": [
+                {"name":"missing.zip"},
+                {"name":"symbols.zip","browser_download_url":"https://updates.invalid/symbols.zip"},
+                {"name":"FinderPath-99.0.DMG","browser_download_url":"https://updates.invalid/FinderPath-99.0.DMG"},
+                {"name":"FinderPath-99.0-macOS13-notarized.zip","browser_download_url":"https://updates.invalid/FinderPath-99.0-macOS13-notarized.zip"}
+              ]
+            }
+            """
+            respond(status: 200, body: Data(release.utf8))
+        case "local-release":
+            let release = """
+            {
+              "tag_name": "v99.0",
+              "html_url": "https://updates.invalid/release",
+              "assets": [
+                {"name":"FinderPath-99.0-NOT-FOR-PUBLIC-RELEASE.zip","browser_download_url":"https://updates.invalid/FinderPath-99.0-NOT-FOR-PUBLIC-RELEASE.zip"}
+              ]
+            }
+            """
+            respond(status: 200, body: Data(release.utf8))
         case "malformed-version":
             respond(status: 200, body: Data(#"{"version":"99.0-rc..1+build+extra"}"#.utf8))
         case "empty":
@@ -224,6 +248,17 @@ struct UpdateDownloadTests {
             expect(false, "a valid manifest reports the available update")
         }
         expect(!StubDelivery.shared.stoppedEarly, "a manifest within the limit is not cancelled")
+        if case .updateAvailable(let manifest) = checkManifest(at: "/mixed-release") {
+            expect(manifest.archiveURL?.lastPathComponent == "FinderPath-99.0-macOS13-notarized.zip", "a mixed GitHub release prefers the published app ZIP")
+            expect(manifest.downloadURL?.lastPathComponent == "FinderPath-99.0.DMG", "the browser action prefers the app disk image regardless of extension case")
+        } else {
+            expect(false, "a mixed GitHub release reports its available update")
+        }
+        if case .updateAvailable(let manifest) = checkManifest(at: "/local-release") {
+            expect(manifest.archiveURL == nil && manifest.downloadURL?.lastPathComponent == "release", "local-only packages leave the release page as the download action")
+        } else {
+            expect(false, "a release with only local packages still exposes its release page")
+        }
         expect(failureMessage(checkManifest(at: "/malformed-version")).contains("Could not parse"), "malformed prerelease and metadata identifiers cannot offer an update")
         expect(failureMessage(checkManifest(at: "/redirect")).contains("unsafe location"), "a manifest redirect to HTTP is rejected")
         expect(failureMessage(checkManifest(at: "/missing")).contains("HTTP 404"), "a manifest HTTP error status is rejected")
@@ -240,9 +275,9 @@ struct UpdateDownloadTests {
             expect(false, "the archive download fixture directory can be created")
         }
 
-        func downloadArchive(at path: String, maximumSize: Int64 = 1_024 * 1_024) -> (Result<URL, UpdateInstaller.InstallError>?, URL) {
+        func downloadArchive(at path: String, destination requestedDestination: URL? = nil, maximumSize: Int64 = 1_024 * 1_024) -> (Result<URL, UpdateInstaller.InstallError>?, URL) {
             StubDelivery.shared.reset()
-            let destination = archiveFixtures.appendingPathComponent("\(UUID().uuidString).zip")
+            let destination = requestedDestination ?? archiveFixtures.appendingPathComponent("\(UUID().uuidString).zip")
             let box = CallbackBox<Result<URL, UpdateInstaller.InstallError>>()
             UpdateInstaller.downloadArchive(
                 from: URL(string: "https://\(StubUpdateServer.host)\(path)")!,
@@ -273,6 +308,17 @@ struct UpdateDownloadTests {
             expect(false, "an update package within the limit downloads successfully")
         }
         expect(!StubDelivery.shared.stoppedEarly, "an update package within the limit is not cancelled")
+
+        let existingDestination = archiveFixtures.appendingPathComponent("existing.zip")
+        let original = Data("original".utf8)
+        do {
+            try original.write(to: existingDestination)
+            let collision = downloadArchive(at: "/manifest", destination: existingDestination).0
+            expect(!rejection(collision).isEmpty, "a transfer cannot replace an existing destination")
+            expect((try? Data(contentsOf: existingDestination)) == original, "a destination collision preserves the original file")
+        } catch {
+            expect(false, "the destination collision fixture can be prepared")
+        }
 
         let (missingArchive, missingDestination) = downloadArchive(at: "/missing")
         expect(rejection(missingArchive).contains("HTTP 404"), "an update package HTTP error status is rejected")

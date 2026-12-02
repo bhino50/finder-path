@@ -96,21 +96,27 @@ enum TerminalRowText {
         return first..<(last + 1)
     }
 
-    static func string<C: Collection>(
+    static func string<C: BidirectionalCollection>(
         from cells: C,
         trimmingTrailingSpaces: Bool
     ) -> String where C.Element == TerminalCell {
-        let text = String(
-            cells.lazy
+        let end: C.Index
+        if trimmingTrailingSpaces {
+            guard let last = cells.lastIndex(where: \.isExplicitContent) else { return "" }
+            end = cells.index(after: last)
+        } else {
+            end = cells.endIndex
+        }
+        return String(
+            cells[..<end].lazy
                 .filter { !$0.isContinuation && !$0.isWrapPadding }
                 .map(\.character)
         )
-        guard trimmingTrailingSpaces else { return text }
-        return String(text.reversed().drop(while: { $0 == " " }).reversed())
     }
 }
 
 enum TerminalMode: Equatable, Sendable {
+    case insert
     case alternateScreen
     case autowrap
     case bracketedPaste

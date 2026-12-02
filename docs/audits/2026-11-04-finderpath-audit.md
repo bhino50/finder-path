@@ -30,8 +30,7 @@ Seven additional defects were fixed:
 - Xcode Release build: passed; executable contains **arm64 and x86_64**.
 - Xcode Debug and the repaired `build_and_run.sh build` entrypoint: passed.
 - Command-Line-Tools build: passed; development bundle identity verified.
-- Shell fixtures executed under sh, bash, zsh, dash, and tcsh. Fish was not
-  installed on the test host.
+- Shell fixtures executed under sh, bash, zsh, dash, and tcsh. Fish execution remained unverified.
 - Terminal and malformed-version regressions were also run against the old
   implementation and failed before their fixes.
 - Independent code review of the integrated changes and security review of
@@ -52,10 +51,7 @@ runtime tests ran on arm64; the hosted configuration targets x86_64.
 
 ## Practical limits
 
-Native UI inspection encountered a Computer Use transport timeout. This audit
-therefore does not claim current visual acceptance of the menu, clipboard,
-Settings, input methods, or an actual remote-server connection. Regression
-tests and successful builds do not substitute for those native checks.
+The menu, clipboard, Settings, input methods and remote-server connections still needed live native verification.
 
 The download manifest remains on public version 1.9.1. A source update is
 separate from a downloadable release: new public ZIP/DMG artifacts require a

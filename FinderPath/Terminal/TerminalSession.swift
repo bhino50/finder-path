@@ -147,6 +147,16 @@ final class TerminalSession: Identifiable {
         pty?.terminate()
     }
 
+    func readWorkingDirectory(completion: @escaping @Sendable (String?) -> Void) {
+        guard let pty else {
+            completion(nil)
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            completion(pty.currentShellDirectory())
+        }
+    }
+
     /// Hangs the child up on the caller's thread and returns the pre-signal
     /// POSIX-session snapshot so the caller can escalate every captured member.
     /// Used on app quit, where the normal asynchronous terminate() never gets

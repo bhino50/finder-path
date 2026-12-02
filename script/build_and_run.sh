@@ -116,6 +116,7 @@ terminate_exact_executable "$APP_EXECUTABLE"
   build
 
 verify_built_app
+/usr/bin/python3 "$ROOT_DIR/script/verify_release_payload.py" "$APP_PATH" xcode "$DERIVED_DATA_PATH"
 
 open_app() {
   /usr/bin/open -n "$APP_PATH"

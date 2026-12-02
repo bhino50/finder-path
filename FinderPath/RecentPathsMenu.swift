@@ -112,12 +112,22 @@ enum RecentPathsMenu {
             return item
         }
 
-        var launcherItems: [NSMenuItem] = []
-        if FinderPathPreferences.showOpenCmuxItem, launchers.isCmuxInstalled {
-            launcherItems.append(makeItem("Open in cmux", actions.openInCmux))
+        var copyItems: [NSMenuItem] = []
+        if FinderPathPreferences.showCopyPathItem {
+            copyItems.append(makeItem("Copy Path", actions.copyPath))
         }
-        if FinderPathPreferences.showOpenGhosttyItem, launchers.isGhosttyInstalled {
-            launcherItems.append(makeItem("Open in Ghostty", actions.openInGhostty))
+        if FinderPathPreferences.showCopyCDItem {
+            copyItems.append(makeItem("Copy cd Command", actions.copyCDCommand))
+        }
+
+        var launcherItems: [NSMenuItem] = []
+        for (name, visible, installed, action) in [
+            ("cmux", FinderPathPreferences.showOpenCmuxItem, launchers.isCmuxInstalled, actions.openInCmux),
+            ("Ghostty", FinderPathPreferences.showOpenGhosttyItem, launchers.isGhosttyInstalled, actions.openInGhostty)
+        ] where visible && (installed || !hideUnavailableAgents) {
+            let item = makeItem(installed ? "Open in \(name)" : "\(name) Not Installed", action)
+            item.isEnabled = installed
+            launcherItems.append(item)
         }
         if FinderPathPreferences.showOpenTerminalItem {
             launcherItems.append(makeItem("Open in Terminal", actions.openInTerminal))
@@ -152,10 +162,7 @@ enum RecentPathsMenu {
         }
 
         let groups: [[NSMenuItem]] = [
-            [
-                makeItem("Copy Path", actions.copyPath),
-                makeItem("Copy cd Command", actions.copyCDCommand)
-            ],
+            copyItems,
             launcherItems,
             agentItems,
             [

@@ -47,8 +47,8 @@ enum FinderPathPreferences {
         bool(for: completedWelcomeKey, defaultValue: false)
     }
 
-    static func registerDefaults() {
-        UserDefaults.standard.register(defaults: [
+    private static var settingsDefaults: [String: Any] {
+        [
             showPathHeaderKey: true,
             showRefreshItemKey: true,
             showCopyPathItemKey: true,
@@ -62,8 +62,6 @@ enum FinderPathPreferences {
             showOpenCmuxItemKey: true,
             showConnectToServerItemKey: true,
             remoteConnectionTerminalKey: "ghostty",
-            remoteServersKey: "",
-            showAllTailscaleDevicesKey: true,
             showCheckForUpdatesItemKey: true,
             showQuitItemKey: true,
             pathDisplayStyleKey: "full",
@@ -88,8 +86,22 @@ enum FinderPathPreferences {
             rightClickOpensTerminalsKey: true,
             hoverShowsTerminalsKey: true,
             allowExternalLaunchURLsKey: false,
+        ]
+    }
+
+    static func registerDefaults(in defaults: UserDefaults = .standard) {
+        defaults.register(defaults: settingsDefaults)
+        defaults.register(defaults: [
+            remoteServersKey: "",
+            showAllTailscaleDevicesKey: true,
             completedWelcomeKey: false
         ])
+    }
+
+    static func resetSettings(in defaults: UserDefaults = .standard) {
+        for key in settingsDefaults.keys {
+            defaults.removeObject(forKey: key)
+        }
     }
 
     static var showPathHeader: Bool {
@@ -174,7 +186,7 @@ enum FinderPathPreferences {
     }
 
     static var menuHeaderWidth: CGFloat {
-        CGFloat(clamp(double(for: menuHeaderWidthKey, defaultValue: 380), min: 300, max: 560))
+        CGFloat(boundedSize(double(for: menuHeaderWidthKey, defaultValue: 380), in: 300...560, defaultValue: 380))
     }
 
     static var pathLineBreakMode: NSLineBreakMode {
@@ -189,7 +201,7 @@ enum FinderPathPreferences {
     }
 
     static var pathFontSize: CGFloat {
-        CGFloat(clamp(double(for: pathFontSizeKey, defaultValue: 12), min: 10, max: 15))
+        CGFloat(boundedSize(double(for: pathFontSizeKey, defaultValue: 12), in: 10...15, defaultValue: 12))
     }
 
     static var statusIconSymbolName: String {
@@ -243,11 +255,11 @@ enum FinderPathPreferences {
     }
 
     static var terminalFontSize: Double {
-        clamp(double(for: terminalFontSizeKey, defaultValue: 12), min: 9, max: 24)
+        boundedSize(double(for: terminalFontSizeKey, defaultValue: 12), in: 9...24, defaultValue: 12)
     }
 
     static var terminalScrollbackLimit: Int {
-        Int(clamp(Double(integer(for: terminalScrollbackLimitKey, defaultValue: 2000)), min: 100, max: 20000))
+        boundedScrollback(integer(for: terminalScrollbackLimitKey, defaultValue: 2000))
     }
 
     /// Empty string means the user's login shell; the session layer resolves it.
@@ -359,7 +371,14 @@ enum FinderPathPreferences {
         return UserDefaults.standard.integer(forKey: key)
     }
 
-    private static func clamp(_ value: Double, min lowerBound: Double, max upperBound: Double) -> Double {
-        min(max(value, lowerBound), upperBound)
+    static let scrollbackRange = 100...20_000
+
+    static func boundedScrollback(_ value: Int) -> Int {
+        min(max(value, scrollbackRange.lowerBound), scrollbackRange.upperBound)
+    }
+
+    static func boundedSize(_ value: Double, in range: ClosedRange<Double>, defaultValue: Double) -> Double {
+        guard value.isFinite else { return defaultValue }
+        return min(max(value, range.lowerBound), range.upperBound)
     }
 }

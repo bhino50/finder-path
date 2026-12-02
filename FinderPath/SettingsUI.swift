@@ -4,18 +4,20 @@ import ServiceManagement
 
 @MainActor
 final class SettingsWindowController: NSWindowController {
-    init() {
+    init(onOpenConnections: @escaping () -> Void) {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 700),
-            styleMask: [.titled, .closable, .miniaturizable],
+            contentRect: NSRect(x: 0, y: 0, width: 720, height: 520),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
 
         window.title = "FinderPath Settings"
         window.isReleasedWhenClosed = false
+        window.contentViewController = NSHostingController(rootView: SettingsView(onOpenConnections: onOpenConnections))
+        window.contentMinSize = NSSize(width: 600, height: 350)
+        window.setContentSize(NSSize(width: 720, height: 520))
         window.center()
-        window.contentViewController = NSHostingController(rootView: SettingsView())
 
         super.init(window: window)
     }
@@ -29,7 +31,32 @@ final class SettingsWindowController: NSWindowController {
     }
 }
 
+private enum SettingsPane: String, CaseIterable {
+    case general = "General"
+    case menu = "Menu Items"
+    case appearance = "Appearance"
+    case terminals = "Terminals"
+    case connections = "Connections"
+    case agents = "Agents"
+    case updates = "Updates"
+
+    var symbol: String {
+        switch self {
+        case .general: "gearshape"
+        case .menu: "list.bullet"
+        case .appearance: "paintbrush"
+        case .terminals: "terminal"
+        case .connections: "network"
+        case .agents: "command"
+        case .updates: "arrow.down.circle"
+        }
+    }
+}
+
 struct SettingsView: View {
+    var onOpenConnections: () -> Void
+    @State private var pane: SettingsPane? = .general
+    @State private var confirmingReset = false
     @AppStorage(FinderPathPreferences.showPathHeaderKey) private var showPathHeader = true
     @AppStorage(FinderPathPreferences.showRefreshItemKey) private var showRefreshItem = true
     @AppStorage(FinderPathPreferences.showCopyPathItemKey) private var showCopyPathItem = true
@@ -67,9 +94,9 @@ struct SettingsView: View {
     @AppStorage(FinderPathPreferences.terminalShellOverrideKey) private var terminalShellOverride = ""
     @AppStorage(FinderPathPreferences.terminalOptionAsMetaKey) private var terminalOptionAsMeta = false
     @AppStorage(FinderPathPreferences.updateManifestURLKey) private var updateManifestURL = FinderPathPreferences.defaultUpdateManifestURL
-    @State private var codexAvailability = AgentAvailability.unknown(executable: "codex")
-    @State private var claudeAvailability = AgentAvailability.unknown(executable: "claude")
-    @State private var hermesAvailability = AgentAvailability.unknown(executable: "hermes")
+    @State private var codexAvailability: AgentAvailability?
+    @State private var claudeAvailability: AgentAvailability?
+    @State private var hermesAvailability: AgentAvailability?
     @State private var isCheckingForUpdates = false
     @State private var agentAvailabilityCheckTask: Task<Void, Never>?
     @State private var launchAtLoginStatus: SMAppService.Status = .notRegistered
@@ -80,224 +107,260 @@ struct SettingsView: View {
     private static let agentCheckDebounceNanoseconds: UInt64 = 300_000_000
 
     var body: some View {
-        Form {
-            Section("General") {
-                Toggle("Launch FinderPath at login", isOn: Binding(
-                    get: { launchAtLoginStatus == .enabled || launchAtLoginStatus == .requiresApproval },
-                    set: { setLaunchAtLogin($0) }
-                ))
+        HStack(spacing: 0) {
+            List(SettingsPane.allCases, id: \.self, selection: $pane) { item in
+                Label(item.rawValue, systemImage: item.symbol)
+            }
+            .listStyle(.sidebar)
+            .frame(width: 150)
+            .accessibilityLabel("Settings sections")
 
-                if launchAtLoginStatus == .requiresApproval {
-                    Text("FinderPath is registered to launch at login and needs approval in System Settings.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Button("Open Login Items Settings") {
-                        SMAppService.openSystemSettingsLoginItems()
-                    }
-                }
+            Divider()
 
-                Toggle("Allow shortcut URLs to launch terminal apps", isOn: $allowExternalLaunchURLs)
-
-                Text("Enables finderpath://open-ghostty and finderpath://open-cmux for trusted keyboard tools. Leave this off unless you use those shortcuts; finderpath://connect remains available.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-
-                if let launchAtLoginError {
-                    Text(launchAtLoginError)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
+            Form {
+                switch pane ?? .general {
+                case .general: generalSettings
+                case .menu: menuSettings
+                case .appearance: appearanceSettings
+                case .terminals: terminalsSettings
+                case .connections: connectionsSettings
+                case .agents: agentsSettings
+                case .updates: updatesSettings
                 }
             }
-
-            Section("Menu Items") {
-                Toggle("Show current path header", isOn: $showPathHeader)
-                Toggle("Show Refresh", isOn: $showRefreshItem)
-                Toggle("Show Copy Path", isOn: $showCopyPathItem)
-                Toggle("Show Copy cd Command", isOn: $showCopyCDItem)
-                Toggle("Show Recent Paths", isOn: $showRecentPathsItem)
-                Toggle("Show Open in cmux", isOn: $showOpenCmuxItem)
-                Toggle("Show Open in Ghostty", isOn: $showOpenGhosttyItem)
-                Toggle("Show Open in Terminal", isOn: $showOpenTerminalItem)
-                Toggle("Show Open with Codex", isOn: $showOpenWithCodexItem)
-                Toggle("Show Open with Claude", isOn: $showOpenWithClaudeItem)
-                Toggle("Show Open with Hermes", isOn: $showOpenWithHermesItem)
-                Toggle("Show Connect to Server", isOn: $showConnectToServerItem)
-                Toggle("Show Check for Updates", isOn: $showCheckForUpdatesItem)
-                Toggle("Show Quit", isOn: $showQuitItem)
-            }
-
-            Section("Path Header") {
-                TextField("Header title", text: $menuHeaderTitle)
-
-                Picker("Path display", selection: $pathDisplayStyle) {
-                    Text("Full").tag("full")
-                    Text("Home as ~").tag("home")
-                    Text("Compact").tag("compact")
-                }
-                .pickerStyle(.segmented)
-
-                Picker("Long path truncation", selection: $pathLineBreak) {
-                    Text("Start").tag("head")
-                    Text("Middle").tag("middle")
-                    Text("End").tag("tail")
-                }
-                .pickerStyle(.segmented)
-
-                LabeledContent("Header width") {
-                    HStack {
-                        Slider(value: $menuHeaderWidth, in: 300...560, step: 20)
-                        Text("\(Int(menuHeaderWidth)) pt")
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                            .frame(width: 54, alignment: .trailing)
-                    }
-                }
-
-                LabeledContent("Path font size") {
-                    HStack {
-                        Slider(value: $pathFontSize, in: 10...15, step: 1)
-                        Text("\(Int(pathFontSize)) pt")
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                            .frame(width: 44, alignment: .trailing)
-                    }
-                }
-            }
-
-            Section("Menu Bar Icon") {
-                Picker("Icon", selection: $statusIcon) {
-                    Label("Folder", systemImage: "folder").tag("folder")
-                    Label("Folder Badge", systemImage: "folder.badge.gearshape").tag("folder.badge.gearshape")
-                    Label("Terminal", systemImage: "terminal").tag("terminal")
-                    Label("Path", systemImage: "point.topleft.down.curvedto.point.bottomright.up").tag("point.topleft.down.curvedto.point.bottomright.up")
-                }
-                .pickerStyle(.menu)
-
-                Toggle("Show short title", isOn: $showStatusTitle)
-
-                if showStatusTitle {
-                    TextField("Short title", text: $statusTitle)
-                }
-            }
-
-            Section("Terminal") {
-                Picker("cd quoting", selection: $cdQuoteStyle) {
-                    Text("Double quotes").tag("double")
-                    Text("Single quotes").tag("single")
-                }
-                .pickerStyle(.segmented)
-            }
-
-            Section("Terminals") {
-                Toggle("Show Terminals menu section", isOn: $showTerminalsSection)
-                Toggle("Right-click opens terminals", isOn: $rightClickOpensTerminals)
-                Toggle("Hovering shows open terminals", isOn: $hoverShowsTerminals)
-
-                LabeledContent("Terminal font size") {
-                    HStack {
-                        Slider(value: $terminalFontSize, in: 9...24, step: 1)
-                        Text("\(Int(terminalFontSize)) pt")
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                            .frame(width: 44, alignment: .trailing)
-                    }
-                }
-
-                LabeledContent("Scrollback limit") {
-                    HStack {
-                        TextField("Lines", value: $terminalScrollbackLimit, format: .number)
-                            .multilineTextAlignment(.trailing)
-                            .frame(width: 80)
-                        Stepper("Scrollback limit", value: $terminalScrollbackLimit, in: 100...20000, step: 100)
-                            .labelsHidden()
-                    }
-                }
-
-                TextField("Shell override", text: $terminalShellOverride)
-
-                Toggle("Use Option as Meta key", isOn: $terminalOptionAsMeta)
-
-                Text("Leave the shell empty for your login shell. Option-as-Meta sends an ESC prefix; leave it off to type native Option characters.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("Remote Connections") {
-                Picker("Run SSH connections in", selection: $remoteConnectionTerminal) {
-                    Text("Ghostty").tag("ghostty")
-                    Text("macOS Terminal").tag("terminal")
-                }
-                .pickerStyle(.segmented)
-
-                Text("Add servers and connect from the \"Connect to Server\" window (menu bar → Connect to Server…). Your Tailscale devices appear there automatically.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("Agent Launchers") {
-                TextField("Codex command or path", text: $codexExecutable)
-                TextField("Claude command or path", text: $claudeExecutable)
-                TextField("Hermes command or path", text: $hermesExecutable)
-                Toggle("Hide unavailable agent actions", isOn: $hideUnavailableAgentItems)
-
-                AgentStatusRow(name: "Codex", availability: codexAvailability)
-                AgentStatusRow(name: "Claude", availability: claudeAvailability)
-                AgentStatusRow(name: "Hermes", availability: hermesAvailability)
-
-                HStack {
-                    Button("Check Again") { scheduleAgentAvailabilityCheck() }
-                    Spacer()
-                }
-
-                Text("Codex, Claude, and Hermes are optional. If a CLI is not installed, FinderPath can hide that menu action. A command name is looked up in \(AgentLauncher.searchLocationsSummary). Shell startup files are not read, so for a CLI installed with nvm, Volta, bun, pnpm, or a custom npm prefix, enter its full path (run `command -v claude` in Terminal to find it).")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("Updates") {
-                LabeledContent("Installed version", value: AppVersion.current)
-
-                TextField("Update manifest URL", text: $updateManifestURL)
-                    .textFieldStyle(.roundedBorder)
-
-                HStack {
-                    Button(isCheckingForUpdates ? "Checking..." : "Check for Updates Now", action: checkForUpdatesFromSettings)
-                        .disabled(isCheckingForUpdates)
-                    Spacer()
-                }
-
-                Text("FinderPath checks GitHub Releases for the latest tagged version and compares it to the one installed. Defaults to bhino50/finder-path; point this at any GitHub Releases API URL or a plain `{ version, downloadURL, notes }` JSON manifest.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("Menu Bar") {
-                LabeledContent("Click", value: "Path menu")
-                LabeledContent("Right-click", value: rightClickOpensTerminals ? "Terminal panel" : "Path menu")
-            }
-
-            Section {
-                Button("Reset to Defaults", action: resetDefaults)
-            }
+            .formStyle(.grouped)
+            .id(pane)
         }
-        .formStyle(.grouped)
-        .padding(20)
-        .frame(width: 560, height: 700)
-        .onAppear {
-            refreshLaunchAtLoginStatus()
-            scheduleAgentAvailabilityCheck()
+        .frame(minWidth: 600, idealWidth: 720, minHeight: 350, idealHeight: 520)
+        .alert("Reset app settings?", isPresented: $confirmingReset) {
+            Button("Cancel", role: .cancel) {}
+            Button("Reset", role: .destructive) { FinderPathPreferences.resetSettings() }
+        } message: {
+            Text("Restore the default menu, appearance, terminal, connection, launcher and update preferences.")
         }
+        .onAppear { refreshLaunchAtLoginStatus() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshLaunchAtLoginStatus()
         }
-        .onChange(of: codexExecutable) { _ in
-            scheduleAgentAvailabilityCheck(debounce: true)
+    }
+
+    private var manifestURLIsValid: Bool {
+        let value = updateManifestURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty || URL(string: value).map(UpdateChecker.isHTTPSWebURL) == true
+    }
+
+    private func sizeSlider(_ title: String, value: Binding<Double>, in range: ClosedRange<Double>,
+                            step: Double, defaultValue: Double) -> some View {
+        let bounded = Binding(
+            get: { FinderPathPreferences.boundedSize(value.wrappedValue, in: range, defaultValue: defaultValue) },
+            set: { value.wrappedValue = $0 }
+        )
+        return LabeledContent(title) {
+            HStack {
+                Slider(value: bounded, in: range, step: step)
+                    .accessibilityLabel(title)
+                Text("\(Int(bounded.wrappedValue)) pt")
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .frame(width: 54, alignment: .trailing)
+            }
         }
-        .onChange(of: claudeExecutable) { _ in
-            scheduleAgentAvailabilityCheck(debounce: true)
+    }
+
+    @ViewBuilder private var generalSettings: some View {
+        Section("General") {
+            Toggle("Launch FinderPath at login", isOn: Binding(
+                get: { launchAtLoginStatus == .enabled || launchAtLoginStatus == .requiresApproval },
+                set: { setLaunchAtLogin($0) }
+            ))
+
+            if launchAtLoginStatus == .requiresApproval {
+                Text("FinderPath is registered to launch at login and needs approval in System Settings.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Button("Open Login Items Settings") {
+                    SMAppService.openSystemSettingsLoginItems()
+                }
+            }
+
+            Toggle("Allow shortcut URLs to launch terminal apps", isOn: $allowExternalLaunchURLs)
+
+            Text("Trusted keyboard tools can use finderpath://open-ghostty and finderpath://open-cmux to open the current folder. The Connect to Server shortcut is always available.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+
+            if let launchAtLoginError {
+                Text(launchAtLoginError)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+            }
         }
-        .onChange(of: hermesExecutable) { _ in
-            scheduleAgentAvailabilityCheck(debounce: true)
+
+        Section("Menu Bar") {
+            LabeledContent("Click", value: "Path menu")
+            LabeledContent("Right-click", value: rightClickOpensTerminals ? "Terminal panel" : "Path menu")
+        }
+
+        Section {
+            Button("Reset App Settings…") { confirmingReset = true }
+        }
+    }
+
+    @ViewBuilder private var menuSettings: some View {
+        Section("Menu Items") {
+            Toggle("Show current path header", isOn: $showPathHeader)
+            Toggle("Show Refresh", isOn: $showRefreshItem)
+            Toggle("Show Copy Path", isOn: $showCopyPathItem)
+            Toggle("Show Copy cd Command", isOn: $showCopyCDItem)
+            Toggle("Show Recent Paths", isOn: $showRecentPathsItem)
+            Toggle("Show Open in cmux", isOn: $showOpenCmuxItem)
+            Toggle("Show Open in Ghostty", isOn: $showOpenGhosttyItem)
+            Toggle("Show Open in Terminal", isOn: $showOpenTerminalItem)
+            Toggle("Show Open with Codex", isOn: $showOpenWithCodexItem)
+            Toggle("Show Open with Claude", isOn: $showOpenWithClaudeItem)
+            Toggle("Show Open with Hermes", isOn: $showOpenWithHermesItem)
+            Toggle("Show Connect to Server", isOn: $showConnectToServerItem)
+            Toggle("Show Check for Updates", isOn: $showCheckForUpdatesItem)
+            Toggle("Show Quit", isOn: $showQuitItem)
+        }
+    }
+
+    @ViewBuilder private var appearanceSettings: some View {
+        Section("Path Header") {
+            TextField("Header title", text: $menuHeaderTitle)
+
+            Picker("Path display", selection: $pathDisplayStyle) {
+                Text("Full").tag("full")
+                Text("Home as ~").tag("home")
+                Text("Compact").tag("compact")
+            }
+            .pickerStyle(.segmented)
+
+            Picker("Long path truncation", selection: $pathLineBreak) {
+                Text("Start").tag("head")
+                Text("Middle").tag("middle")
+                Text("End").tag("tail")
+            }
+            .pickerStyle(.segmented)
+
+            sizeSlider("Header width", value: $menuHeaderWidth, in: 300...560, step: 20, defaultValue: 380)
+
+            sizeSlider("Path font size", value: $pathFontSize, in: 10...15, step: 1, defaultValue: 12)
+        }
+
+        Section("Menu Bar Icon") {
+            Picker("Icon", selection: $statusIcon) {
+                Label("Folder", systemImage: "folder").tag("folder")
+                Label("Folder Badge", systemImage: "folder.badge.gearshape").tag("folder.badge.gearshape")
+                Label("Terminal", systemImage: "terminal").tag("terminal")
+                Label("Path", systemImage: "point.topleft.down.curvedto.point.bottomright.up").tag("point.topleft.down.curvedto.point.bottomright.up")
+            }
+            .pickerStyle(.menu)
+
+            Toggle("Show short title", isOn: $showStatusTitle)
+
+            if showStatusTitle {
+                TextField("Short title (up to 8 characters)", text: $statusTitle)
+                    .onChange(of: statusTitle) { title in
+                        if title.count > 8 { statusTitle = String(title.prefix(8)) }
+                    }
+            }
+        }
+    }
+
+    @ViewBuilder private var terminalsSettings: some View {
+        Section("Copy cd Command") {
+            Picker("cd quoting", selection: $cdQuoteStyle) {
+                Text("Double quotes").tag("double")
+                Text("Single quotes").tag("single")
+            }
+            .pickerStyle(.segmented)
+        }
+
+        Section("Terminals") {
+            Toggle("Show Terminals menu section", isOn: $showTerminalsSection)
+            Toggle("Right-click opens terminals", isOn: $rightClickOpensTerminals)
+            Toggle("Hovering shows open terminals", isOn: $hoverShowsTerminals)
+
+            sizeSlider("Terminal font size", value: $terminalFontSize, in: 9...24, step: 1, defaultValue: 12)
+
+            ScrollbackField(limit: $terminalScrollbackLimit)
+
+            Text("New terminals keep between 100 and 20,000 lines of scrollback.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+
+            TextField("Shell override", text: $terminalShellOverride)
+
+            Toggle("Use Option as Meta key", isOn: $terminalOptionAsMeta)
+
+            Text("New terminals use your login shell unless you enter a shell path. Option as Meta sends an Escape prefix.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var connectionsSettings: some View {
+        Section("Remote Connections") {
+            Picker("Run SSH connections in", selection: $remoteConnectionTerminal) {
+                Text("Ghostty").tag("ghostty")
+                Text("macOS Terminal").tag("terminal")
+            }
+            .pickerStyle(.segmented)
+
+            Button("Connect to Server…", action: onOpenConnections)
+        }
+    }
+
+    @ViewBuilder private var agentsSettings: some View {
+        Section("Agent Launchers") {
+            TextField("Codex command or path", text: $codexExecutable)
+            TextField("Claude command or path", text: $claudeExecutable)
+            TextField("Hermes command or path", text: $hermesExecutable)
+            Toggle("Hide unavailable agent actions", isOn: $hideUnavailableAgentItems)
+
+            AgentStatusRow(name: "Codex", availability: codexAvailability)
+            AgentStatusRow(name: "Claude", availability: claudeAvailability)
+            AgentStatusRow(name: "Hermes", availability: hermesAvailability)
+
+            HStack {
+                Button("Check Again") { scheduleAgentAvailabilityCheck(forceRefresh: true) }
+                Spacer()
+            }
+
+            Text("Codex, Claude, and Hermes are optional. If a CLI is not installed, FinderPath can hide that menu action. A command name is looked up in \(AgentLauncher.searchLocationsSummary). Shell startup files are not read, so for a CLI installed with nvm, Volta, bun, pnpm, or a custom npm prefix, enter its full path (run `command -v claude` in Terminal to find it).")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+        .onAppear { scheduleAgentAvailabilityCheck() }
+        .onChange(of: codexExecutable) { _ in scheduleAgentAvailabilityCheck(debounce: true) }
+        .onChange(of: claudeExecutable) { _ in scheduleAgentAvailabilityCheck(debounce: true) }
+        .onChange(of: hermesExecutable) { _ in scheduleAgentAvailabilityCheck(debounce: true) }
+        .onDisappear { agentAvailabilityCheckTask?.cancel() }
+    }
+
+    @ViewBuilder private var updatesSettings: some View {
+        Section("Updates") {
+            LabeledContent("Installed version", value: AppVersion.current)
+
+            TextField("Update manifest URL", text: $updateManifestURL)
+                .textFieldStyle(.roundedBorder)
+
+            if !manifestURLIsValid {
+                Text("Enter an HTTPS address without a username or password.")
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+            }
+
+            HStack {
+                Button(isCheckingForUpdates ? "Checking..." : "Check for Updates Now", action: checkForUpdatesFromSettings)
+                    .disabled(isCheckingForUpdates || !manifestURLIsValid)
+                Spacer()
+            }
+
+            Text("Leave the field empty to use FinderPath’s GitHub releases, or enter the HTTPS address of a custom update manifest.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -326,55 +389,17 @@ struct SettingsView: View {
         }
     }
 
-    private func resetDefaults() {
-        showPathHeader = true
-        showRefreshItem = true
-        showCopyPathItem = true
-        showCopyCDItem = true
-        showRecentPathsItem = true
-        showOpenTerminalItem = true
-        showOpenGhosttyItem = true
-        showOpenWithCodexItem = true
-        showOpenWithClaudeItem = true
-        showOpenWithHermesItem = true
-        showOpenCmuxItem = true
-        showConnectToServerItem = true
-        showCheckForUpdatesItem = true
-        showQuitItem = true
-        pathDisplayStyle = "full"
-        menuHeaderTitle = "Current Finder Path"
-        menuHeaderWidth = 380
-        pathLineBreak = "middle"
-        pathFontSize = 12
-        statusIcon = "folder"
-        showStatusTitle = false
-        statusTitle = "FP"
-        cdQuoteStyle = "single"
-        remoteConnectionTerminal = "ghostty"
-        codexExecutable = "codex"
-        claudeExecutable = "claude"
-        hermesExecutable = "hermes"
-        hideUnavailableAgentItems = true
-        showTerminalsSection = true
-        rightClickOpensTerminals = true
-        hoverShowsTerminals = true
-        terminalFontSize = 12
-        terminalScrollbackLimit = 2000
-        terminalShellOverride = ""
-        terminalOptionAsMeta = false
-        allowExternalLaunchURLs = false
-        updateManifestURL = FinderPathPreferences.defaultUpdateManifestURL
-        scheduleAgentAvailabilityCheck()
-    }
-
     // Probes the configured executables off the main thread, replacing any
     // check that is still pending. With debounce, waits for typing to pause
     // first so text-field edits do not spawn a process per keystroke.
-    private func scheduleAgentAvailabilityCheck(debounce: Bool = false) {
+    private func scheduleAgentAvailabilityCheck(debounce: Bool = false, forceRefresh: Bool = false) {
         agentAvailabilityCheckTask?.cancel()
-        let codexCommand = codexExecutable
-        let claudeCommand = claudeExecutable
-        let hermesCommand = hermesExecutable
+        codexAvailability = nil
+        claudeAvailability = nil
+        hermesAvailability = nil
+        let codexCommand = FinderPathPreferences.codexExecutable
+        let claudeCommand = FinderPathPreferences.claudeExecutable
+        let hermesCommand = FinderPathPreferences.hermesExecutable
 
         agentAvailabilityCheckTask = Task {
             if debounce {
@@ -382,9 +407,9 @@ struct SettingsView: View {
                 guard !Task.isCancelled else { return }
             }
 
-            async let codex = AgentLauncher.checkAvailability(for: codexCommand, defaultExecutable: "codex")
-            async let claude = AgentLauncher.checkAvailability(for: claudeCommand, defaultExecutable: "claude")
-            async let hermes = AgentLauncher.checkAvailability(for: hermesCommand, defaultExecutable: "hermes")
+            async let codex = AgentLauncher.checkAvailability(for: codexCommand, forceRefresh: forceRefresh)
+            async let claude = AgentLauncher.checkAvailability(for: claudeCommand, forceRefresh: forceRefresh)
+            async let hermes = AgentLauncher.checkAvailability(for: hermesCommand, forceRefresh: forceRefresh)
             let (codexResult, claudeResult, hermesResult) = await (codex, claude, hermes)
 
             guard !Task.isCancelled else { return }
@@ -410,25 +435,71 @@ struct SettingsView: View {
     }
 }
 
+struct ScrollbackField: View {
+    @Binding var limit: Int
+    @State private var draft: String
+    @FocusState private var isEditing: Bool
+
+    init(limit: Binding<Int>) {
+        _limit = limit
+        _draft = State(initialValue: String(FinderPathPreferences.boundedScrollback(limit.wrappedValue)))
+    }
+
+    var body: some View {
+        LabeledContent("Scrollback limit") {
+            HStack {
+                TextField("Lines", text: $draft)
+                    .focused($isEditing)
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 80)
+                    .onSubmit { commit() }
+                Stepper("Scrollback limit", value: Binding(
+                    get: { FinderPathPreferences.boundedScrollback(limit) },
+                    set: {
+                        limit = $0
+                        draft = String($0)
+                    }
+                ), in: FinderPathPreferences.scrollbackRange, step: 100)
+                .labelsHidden()
+            }
+        }
+        .onChange(of: isEditing) { if !$0 { commit() } }
+        .onChange(of: limit) { draft = String(FinderPathPreferences.boundedScrollback($0)) }
+        .onDisappear { if isEditing { commit() } }
+    }
+
+    private func commit() {
+        let value = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let grouped = try? Int(value, format: .number, lenient: false)
+        let parsed = Int(value) ?? grouped.flatMap { $0.formatted() == value ? $0 : nil }
+        limit = FinderPathPreferences.boundedScrollback(parsed ?? limit)
+        draft = String(limit)
+    }
+}
+
 struct AgentStatusRow: View {
     let name: String
-    let availability: AgentAvailability
+    let availability: AgentAvailability?
 
     var body: some View {
         LabeledContent("\(name) status") {
-            VStack(alignment: .trailing, spacing: 2) {
-                Label(
-                    availability.isInstalled ? "Installed" : "Not Found",
-                    systemImage: availability.isInstalled ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
-                )
-                .foregroundStyle(availability.isInstalled ? Color.green : Color.secondary)
+            if let availability {
+                VStack(alignment: .trailing, spacing: 2) {
+                    Label(
+                        availability.isInstalled ? "Installed" : "Not Found",
+                        systemImage: availability.isInstalled ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+                    )
+                    .foregroundStyle(availability.isInstalled ? Color.green : Color.secondary)
 
-                Text(availability.resolvedPath ?? availability.executable)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
+                    Text(availability.resolvedPath ?? availability.executable)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                }
+            } else {
+                Text("Checking…").foregroundStyle(.secondary)
             }
         }
     }
@@ -527,9 +598,10 @@ struct WelcomeView: View {
 
             HStack {
                 Button {
-                    requestFinderAccess()
+                    checkFinderAccess()
                 } label: {
-                    Label("Grant Finder Access", systemImage: "hand.raised")
+                    Label(finderResult == nil ? "Check Finder Access" : "Check Again",
+                          systemImage: "arrow.clockwise")
                 }
                 .controlSize(.large)
                 .disabled(isCheckingFinder)
@@ -555,10 +627,6 @@ struct WelcomeView: View {
                     .textSelection(.enabled)
             }
 
-            Text("If macOS blocked the first launch, see Install First — Read Me.txt in the download DMG for the one-time Gatekeeper steps.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
             HStack {
                 Spacer()
                 Button(finderAccessGranted ? "Get Started" : "Skip for Now") {
@@ -571,9 +639,11 @@ struct WelcomeView: View {
         }
         .padding(28)
         .frame(width: 560, height: 560, alignment: .leading)
-        .onAppear {
-            refreshFinderAccess()
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+            guard let window = note.object as? NSWindow, window.windowController is WelcomeWindowController else { return }
+            checkFinderAccess()
         }
+        .onAppear { checkFinderAccess() }
     }
 
     private func stepRow(index: Int, title: String, detail: String) -> some View {
@@ -594,7 +664,10 @@ struct WelcomeView: View {
 
     @ViewBuilder
     private var statusBadge: some View {
-        if finderAccessGranted {
+        if isCheckingFinder {
+            Label("Checking Finder access…", systemImage: "ellipsis.circle")
+                .foregroundStyle(.secondary)
+        } else if finderAccessGranted {
             Label("Finder access on", systemImage: "checkmark.seal.fill")
                 .foregroundStyle(.green)
         } else if finderAccessDenied {
@@ -612,27 +685,12 @@ struct WelcomeView: View {
         }
     }
 
-    private func requestFinderAccess() {
-        // Be the frontmost app so macOS will present the Automation consent
-        // prompt (it is suppressed for background apps). The path fetch
-        // triggers the prompt the first time; if access is already determined
-        // as denied, macOS will not prompt again, so send the user straight to
-        // the Automation pane where they can turn FinderPath on for Finder.
-        NSApp.activate(ignoringOtherApps: true)
+    private func checkFinderAccess() {
+        guard !isCheckingFinder else { return }
         isCheckingFinder = true
         Task { @MainActor in
-            let result = await FinderBridge.fetchCurrentPath()
-            finderResult = result
-            isCheckingFinder = false
-            if result.failure == .permissionDenied {
-                FinderBridge.openAutomationSettings()
-            }
-        }
-    }
-
-    private func refreshFinderAccess() {
-        Task { @MainActor in
             finderResult = await FinderBridge.fetchCurrentPath()
+            isCheckingFinder = false
         }
     }
 }
@@ -643,6 +701,8 @@ enum UpdatePrompt {
         let alert = NSAlert()
         alert.alertStyle = .informational
 
+        var downloadURL: URL?
+        var installManifest: UpdateManifest?
         switch result {
         case .upToDate(let latest):
             alert.messageText = "FinderPath is up to date."
@@ -656,12 +716,18 @@ enum UpdatePrompt {
                 detail += "\n\n\(notes)"
             }
             alert.informativeText = detail
-            if manifest.archiveURL != nil {
+            if manifest.archiveURL != nil,
+               UpdateInstaller.installerHostIsEligible(bundleIdentifier: Bundle.main.bundleIdentifier) {
+                installManifest = manifest
                 alert.addButton(withTitle: "Install and Relaunch")
+                alert.addButton(withTitle: "Later")
+            } else if let url = manifest.downloadURL ?? manifest.archiveURL, UpdateChecker.isHTTPSWebURL(url) {
+                downloadURL = url
+                alert.addButton(withTitle: "Download")
+                alert.addButton(withTitle: "Later")
             } else {
-                alert.addButton(withTitle: manifest.downloadURL == nil ? "OK" : "Download")
+                alert.addButton(withTitle: "OK")
             }
-            alert.addButton(withTitle: "Later")
 
         case .failed(let message):
             guard userInitiated else { return }
@@ -674,13 +740,11 @@ enum UpdatePrompt {
         NSApp.activate(ignoringOtherApps: true)
         let response = alert.runModal()
 
-        guard case .updateAvailable(let manifest) = result,
-              response == .alertFirstButtonReturn else { return }
-
-        if manifest.archiveURL != nil {
-            beginInstall(manifest: manifest)
-        } else if let url = manifest.downloadURL {
-            NSWorkspace.shared.open(url)
+        guard response == .alertFirstButtonReturn else { return }
+        if let installManifest {
+            beginInstall(manifest: installManifest)
+        } else if let downloadURL {
+            NSWorkspace.shared.open(downloadURL)
         }
     }
 

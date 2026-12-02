@@ -26,6 +26,11 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Check tracked source for private data
+        run: |
+          python3 script/test_source_privacy.py
+          python3 script/check_source_privacy.py
+
       - name: Report macOS toolchain
         run: |
           sw_vers
@@ -67,6 +72,9 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             build
 
+          python3 script/verify_release_payload.py \
+            .build/DerivedData/Build/Products/Debug/FinderPath.app xcode .build/DerivedData
+
       - name: Build Release app
         run: |
           xcodebuild \
@@ -78,6 +86,9 @@ jobs:
             ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
             build
+
+          python3 script/verify_release_payload.py \
+            .build/ReleaseDerivedData/Build/Products/Release/FinderPath.app xcode .build/ReleaseDerivedData
 
       - name: Build without xcodebuild
         run: ./script/run_no_xcode.sh build

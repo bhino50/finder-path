@@ -77,7 +77,23 @@ extension TerminalView {
         }
     }
 
-    func copySelection() {
+    override func selectAll(_ sender: Any?) {
+        guard let screen = session?.screen else { return }
+        let firstLine = screen.usingAlternateScreen ? screen.scrollbackCount : 0
+        let endLine = screen.scrollbackCount + screen.rows
+        for line in (firstLine..<endLine).reversed() {
+            let cells = cells(forContentLine: line, screen: screen)
+            guard let column = cells.lastIndex(where: \.isExplicitContent) else { continue }
+            selectionAnchor = TerminalSelectionPoint(line: screen.absoluteLine(forContentLine: firstLine), column: 0)
+            selectionHead = TerminalSelectionPoint(line: screen.absoluteLine(forContentLine: line), column: column)
+            hasActiveSelection = true
+            needsDisplay = true
+            return
+        }
+        clearSelection()
+    }
+
+    func copySelection(to pasteboard: NSPasteboard = .general) {
         guard hasActiveSelection, let anchor = selectionAnchor, let head = selectionHead,
               let session else { return }
         let start = min(anchor, head)
@@ -85,11 +101,13 @@ extension TerminalView {
         let screen = session.screen
 
         var rows: [TerminalTextJoiner.Row] = []
-        for absoluteLine in start.line...end.line {
-            // A line trimmed out of the ring while the selection was held is
-            // genuinely gone; skip it rather than substituting whatever text
-            // now sits at its old index.
-            guard let line = screen.contentLine(forAbsoluteLine: absoluteLine) else { continue }
+        // A long-running command may have evicted millions of lines since the
+        // drag began. Visit only lines still in the current terminal buffer.
+        let first = max(start.line, screen.scrollbackBase)
+        let last = min(end.line, screen.absoluteLine(forContentLine: screen.scrollbackCount + screen.rows - 1))
+        guard first <= last else { return }
+        for absoluteLine in first...last {
+            let line = absoluteLine - screen.scrollbackBase
             let cells = cells(forContentLine: line, screen: screen)
             // A row the terminal wrapped continues on the next one, so it must
             // not gain a newline: a path that merely overflowed the window has
@@ -116,8 +134,8 @@ extension TerminalView {
 
         let joined = TerminalTextJoiner.join(rows)
         guard !joined.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(joined, forType: .string)
+        pasteboard.clearContents()
+        pasteboard.setString(joined, forType: .string)
     }
 
     /// Maps a mouse event to an absolute-line/column endpoint, clamped to the

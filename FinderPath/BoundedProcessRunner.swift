@@ -48,8 +48,8 @@ nonisolated enum BoundedProcessRunner {
     /// own. Timeouts and monitor stops always terminate the whole session.
     enum PostExitDescendants: Equatable, Sendable {
         case terminate
-        /// Only for a tool whose job is to start a helper that must outlive
-        /// it (`hdiutil attach`); the caller owns that helper's teardown.
+        /// For commands that intentionally start independent helpers, such as
+        /// a disk image attachment or an external app launcher.
         case preserve
     }
 
@@ -60,12 +60,14 @@ nonisolated enum BoundedProcessRunner {
     static func run(
         executable: String,
         arguments: [String] = [],
-        limits: Limits
+        limits: Limits,
+        postExitDescendants: PostExitDescendants = .terminate
     ) -> Outcome {
         run(
             executable: executable,
             arguments: arguments,
             limits: limits,
+            postExitDescendants: postExitDescendants,
             processSnapshotProvider: processSnapshot
         )
     }

@@ -6,7 +6,7 @@ import AppKit
 // sessions and their PTYs are owned by the store and keep running.
 
 @MainActor
-final class TerminalPanelController: NSObject, NSPopoverDelegate {
+final class TerminalPanelController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     private enum Layout {
         static let defaultSize = NSSize(width: 640, height: 420)
         static let minimumSize = NSSize(width: 380, height: 240)
@@ -191,7 +191,7 @@ final class TerminalPanelController: NSObject, NSPopoverDelegate {
         presentationGeneration &+= 1
         pendingPresentationTask?.cancel()
         pendingPresentationTask = nil
-        if cancelDefaultSessionCreation, defaultSessionCreationRequiresEmptyStore {
+        if cancelDefaultSessionCreation {
             cancelDefaultSessionCreationTask()
         }
     }
@@ -252,11 +252,17 @@ final class TerminalPanelController: NSObject, NSPopoverDelegate {
         created.hidesOnDeactivate = false
         // The close button must only hide the panel; releasing it would tear
         // down the content view while sessions are still running.
+        created.delegate = self
         created.isReleasedWhenClosed = false
         created.contentMinSize = Layout.minimumSize
         created.setFrameAutosaveName(Self.panelFrameAutosaveName)
         panel = created
         return created
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        dismiss()
+        return false
     }
 
     /// Places the panel near the menu bar on its first show when the user has
@@ -492,7 +498,8 @@ final class TerminalPanelController: NSObject, NSPopoverDelegate {
 
     @objc private func newSessionClicked(_ sender: NSButton) {
         Task { @MainActor [weak self] in
-            guard let self, let session = await self.createDefaultSession() else { return }
+            guard let self, self.isPresented,
+                  let session = await self.createDefaultSession(), self.isPresented else { return }
             self.activate(session)
         }
     }

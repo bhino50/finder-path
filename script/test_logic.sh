@@ -26,6 +26,7 @@ TARGET="$(uname -m)-apple-macos13.0"
   "$ROOT_DIR/FinderPath/UpdateInstaller.swift" \
   "$ROOT_DIR/FinderPath/UpdateLeftoverCleanup.swift" \
   "$ROOT_DIR/FinderPath/VersionLogic.swift" \
+  "$ROOT_DIR/FinderPath/WindowPresentation.swift" \
   "$ROOT_DIR/Tests/LogicTests.swift" \
   -framework AppKit \
   -o "$TEST_BINARY"
@@ -76,6 +77,10 @@ LAUNCHER_TEST_BINARY="$BUILD_DIR/LauncherAvailabilityTests"
   -target "$TARGET" \
   "$ROOT_DIR/FinderPath/BoundedProcessRunner.swift" \
   "$ROOT_DIR/FinderPath/Bridges.swift" \
+  "$ROOT_DIR/FinderPath/Preferences.swift" \
+  "$ROOT_DIR/FinderPath/RecentPaths.swift" \
+  "$ROOT_DIR/FinderPath/RecentPathsMenu.swift" \
+  "$ROOT_DIR/FinderPath/StatusMenuViews.swift" \
   "$ROOT_DIR/FinderPath/RemoteServers.swift" \
   "$ROOT_DIR/FinderPath/TerminalLaunchCommand.swift" \
   "$ROOT_DIR/Tests/LauncherAvailabilityTests.swift" \
@@ -142,6 +147,15 @@ done
 
 "$TERMINAL_TEST_BINARY"
 
+# Type into the production SwiftUI scrollback control through an offscreen
+# AppKit window, with no shared keyboard, pasteboard or preference changes.
+SETTINGS_TEST_BINARY="$BUILD_DIR/SettingsFieldTests"
+"$SWIFTC" -parse-as-library -target "$TARGET" \
+  "$ROOT_DIR"/FinderPath/{SettingsUI,WindowPresentation,Preferences,Bridges,BoundedProcessRunner,RemoteServers,TerminalLaunchCommand,VersionLogic,UpdateInstaller,SizeLimitedDownload}.swift \
+  "$ROOT_DIR/Tests/SettingsFieldTests.swift" -o "$SETTINGS_TEST_BINARY"
+
+"$SETTINGS_TEST_BINARY"
+
 # The release path's manifest updater is Python, and `bash -n` cannot see
 # inside a here-document. Execute it against fixtures so a broken release
 # script fails here rather than after a full Apple notarization round trip.
@@ -149,5 +163,6 @@ done
 
 # Packaging failures and repeated versions must preserve previous artifacts.
 /bin/bash "$ROOT_DIR/script/test_packaging_safety.sh"
+/usr/bin/python3 -B "$ROOT_DIR/script/test_release_payload.py"
 
 /bin/bash "$ROOT_DIR/script/test_build_entrypoints.sh"

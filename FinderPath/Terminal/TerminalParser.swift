@@ -434,8 +434,12 @@ struct TerminalParser {
         case "m":
             applySGR(Self.sgrParameters(from: buffer), into: &actions)
         case "h", "l":
-            guard isPrivate else { break }
             let enabled = final == "h"
+            if !isPrivate {
+                // xterm-256color's smir/rmir capabilities use ANSI IRM.
+                if params.contains(4) { actions.append(.setMode(.insert, enabled)) }
+                break
+            }
             for parameter in params {
                 // 1048 is DECSC/DECRC without a buffer switch. 1049 combines
                 // those operations with 1047; treating it as only a switch

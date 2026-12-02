@@ -228,7 +228,7 @@ struct TerminalSessionMetadata: Codable, Equatable { let id: UUID; var name: Str
 }
 ```
 
-Persistence: `~/Library/Application Support/FinderPath/terminal-sessions.json`, array of `{"id": "...uuid...", "name": "Terminal 1", "workingDirectory": "/Users/x"}`. Corrupt file → empty list, no crash. PTY output hops to the main actor before mutating the screen. `reportDeviceStatus(6)` replies with `ESC[<row>;<col>R` via the PTY.
+Persistence: `~/Library/Application Support/FinderPath/terminal-sessions.json`, array of `{"id": "...uuid...", "name": "Terminal 1", "workingDirectory": "/Example"}`. Corrupt file → empty list, no crash. PTY output hops to the main actor before mutating the screen. `reportDeviceStatus(6)` replies with `ESC[<row>;<col>R` via the PTY.
 
 - [ ] Step 1: Write failing codec tests (round-trip; corrupt data → empty).
 - [ ] Step 2: Run `./script/test_logic.sh` → FAIL.

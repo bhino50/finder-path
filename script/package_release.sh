@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 PROJECT_PATH="$ROOT_DIR/FinderPath.xcodeproj"
 PBXPROJ="$PROJECT_PATH/project.pbxproj"
 SCHEME="FinderPath"
@@ -9,7 +9,7 @@ CONFIGURATION="Release"
 APP_NAME="FinderPath"
 EXPECTED_BUNDLE_ID="io.github.bhino50.FinderPath"
 EXPECTED_TEAM_ID="VJPMCBH6NX"
-SIGNING_REQUIREMENT="anchor apple generic and certificate leaf[subject.OU] = \"$EXPECTED_TEAM_ID\""
+SIGNING_REQUIREMENT='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
 
 # All project configurations must agree so the artifact name cannot drift from
 # the version embedded in the app bundle.
@@ -62,17 +62,17 @@ if [[ -n "$NOTARY_KEY" || -n "$NOTARY_KEY_ID" || -n "$NOTARY_ISSUER" ]]; then
     exit 2
   fi
   if [[ ! -f "$NOTARY_KEY" ]]; then
-    echo "Notary API key file does not exist: $NOTARY_KEY" >&2
+    echo "Configured notary API key file does not exist." >&2
     exit 2
   fi
   NOTARY_ARGS=(--key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID")
   if [[ -n "$NOTARY_ISSUER" ]]; then
     NOTARY_ARGS+=(--issuer "$NOTARY_ISSUER")
   fi
-  NOTARY_AUTH_DESCRIPTION="App Store Connect API key $NOTARY_KEY_ID"
+  NOTARY_AUTH_DESCRIPTION="the configured App Store Connect API key"
 elif [[ -n "$NOTARY_PROFILE" ]]; then
   NOTARY_ARGS=(--keychain-profile "$NOTARY_PROFILE")
-  NOTARY_AUTH_DESCRIPTION="Keychain profile $NOTARY_PROFILE"
+  NOTARY_AUTH_DESCRIPTION="the configured Keychain profile"
 fi
 
 if (( ${#NOTARY_ARGS[@]} > 0 )) && [[ -z "${DEVELOPER_ID:-}" ]]; then
@@ -81,33 +81,32 @@ if (( ${#NOTARY_ARGS[@]} > 0 )) && [[ -z "${DEVELOPER_ID:-}" ]]; then
 fi
 
 PUBLIC_RELEASE=false
-PUBLIC_PROMOTION_COMPLETE=false
-NOTARY_CANDIDATE=""
-NOTARY_APP_UPLOAD=""
-APP_ARCHIVE_CANDIDATE=""
+PROMOTION_COMPLETE=false
 if [[ -n "${DEVELOPER_ID:-}" ]] && (( ${#NOTARY_ARGS[@]} > 0 )); then
   RELEASE_KIND="public notarized"
   PUBLIC_RELEASE=true
+  SIGNING_REQUIREMENT+=" and certificate leaf[subject.OU] = \"$EXPECTED_TEAM_ID\""
   DMG_PATH="$DIST_DIR/$APP_NAME-$VERSION.dmg"
-  NOTARY_CANDIDATE="$DIST_DIR/.$APP_NAME-$VERSION-NOTARIZATION-CANDIDATE-NOT-FOR-PUBLIC-RELEASE.dmg"
-  DMG_WORK_PATH="$NOTARY_CANDIDATE"
   APP_ARCHIVE_PATH="$DIST_DIR/$APP_NAME-$VERSION-macOS13-notarized.zip"
-  APP_ARCHIVE_CANDIDATE="$DIST_DIR/.$APP_NAME-$VERSION-NOTARIZED-ARCHIVE-CANDIDATE-NOT-FOR-PUBLIC-RELEASE.zip"
-  APP_ARCHIVE_WORK_PATH="$APP_ARCHIVE_CANDIDATE"
-  NOTARY_APP_UPLOAD="$DIST_DIR/.$APP_NAME-$VERSION-APP-NOTARIZATION-UPLOAD-NOT-FOR-PUBLIC-RELEASE.zip"
 elif [[ -n "${DEVELOPER_ID:-}" ]]; then
   RELEASE_KIND="Developer ID signed, unnotarized"
   DMG_PATH="$DIST_DIR/$APP_NAME-$VERSION-SIGNED-UNNOTARIZED-NOT-FOR-PUBLIC-RELEASE.dmg"
-  DMG_WORK_PATH="$DMG_PATH"
   APP_ARCHIVE_PATH="$DIST_DIR/$APP_NAME-$VERSION-SIGNED-UNNOTARIZED-NOT-FOR-PUBLIC-RELEASE.zip"
-  APP_ARCHIVE_WORK_PATH="$APP_ARCHIVE_PATH"
 else
   RELEASE_KIND="ad-hoc local-only"
   DMG_PATH="$DIST_DIR/$APP_NAME-$VERSION-ADHOC-LOCAL-ONLY-NOT-FOR-PUBLIC-RELEASE.dmg"
-  DMG_WORK_PATH="$DMG_PATH"
   APP_ARCHIVE_PATH="$DIST_DIR/$APP_NAME-$VERSION-ADHOC-LOCAL-ONLY-NOT-FOR-PUBLIC-RELEASE.zip"
-  APP_ARCHIVE_WORK_PATH="$APP_ARCHIVE_PATH"
 fi
+
+# Packaging shares DerivedData and mount points across every version and mode.
+# shlock rejects a live owner and recovers locks left by a dead process.
+mkdir -p "$ROOT_DIR/.build" "$DIST_DIR"
+PACKAGE_LOCK="$ROOT_DIR/.build/package-release.lock"
+if ! /usr/bin/shlock -p "$$" -f "$PACKAGE_LOCK"; then
+  echo "Another FinderPath package build owns $PACKAGE_LOCK" >&2
+  exit 1
+fi
+trap 'rm -f "$PACKAGE_LOCK"' EXIT
 
 # Never destroy an earlier verified artifact while rebuilding this version.
 # This check precedes the cleanup trap: rejected collisions belong to the user,
@@ -131,23 +130,24 @@ if [[ -z "${DEVELOPER_DIR:-}" ]]; then
   done
 fi
 
+# Stage both outputs on the destination volume. A failed non-public build
+# must also be retryable without manually deleting half of a release.
+CANDIDATE_DIR="$(mktemp -d "$DIST_DIR/.finderpath-package.XXXXXX")"
+DMG_WORK_PATH="$CANDIDATE_DIR/$(basename "$DMG_PATH")"
+APP_ARCHIVE_WORK_PATH="$CANDIDATE_DIR/$(basename "$APP_ARCHIVE_PATH")"
+NOTARY_APP_UPLOAD="$CANDIDATE_DIR/app-upload.zip"
+
 cleanup() {
   if /sbin/mount | /usr/bin/grep -F " on $ARTIFACT_VERIFY_MOUNT " >/dev/null 2>&1; then
     /usr/bin/hdiutil detach "$ARTIFACT_VERIFY_MOUNT" -force >/dev/null 2>&1 || true
   fi
   rm -rf "$DMG_STAGING_DIR" "$ARTIFACT_VERIFY_DIR" "$ARTIFACT_VERIFY_MOUNT"
-  if [[ "$PUBLIC_RELEASE" == true && "$PUBLIC_PROMOTION_COMPLETE" != true ]]; then
-    rm -f "$DMG_PATH" "$APP_ARCHIVE_PATH"
+  if [[ "$PROMOTION_COMPLETE" != true ]]; then
+    if [[ "$DMG_PATH" -ef "$DMG_WORK_PATH" ]]; then rm -f "$DMG_PATH"; fi
+    if [[ "$APP_ARCHIVE_PATH" -ef "$APP_ARCHIVE_WORK_PATH" ]]; then rm -f "$APP_ARCHIVE_PATH"; fi
   fi
-  if [[ -n "$NOTARY_CANDIDATE" ]]; then
-    rm -f "$NOTARY_CANDIDATE"
-  fi
-  if [[ -n "$NOTARY_APP_UPLOAD" ]]; then
-    rm -f "$NOTARY_APP_UPLOAD"
-  fi
-  if [[ -n "$APP_ARCHIVE_CANDIDATE" ]]; then
-    rm -f "$APP_ARCHIVE_CANDIDATE"
-  fi
+  rm -rf "$CANDIDATE_DIR"
+  rm -f "$PACKAGE_LOCK"
 }
 trap cleanup EXIT
 
@@ -162,8 +162,12 @@ verify_signed_identity() {
     /usr/bin/printf '%s\n' "$signature_details" |
       /usr/bin/awk -F= '/^TeamIdentifier=/{print $2; exit}'
   )"
-  if [[ "$team_identifier" != "$EXPECTED_TEAM_ID" ]]; then
-    echo "$artifact_label TeamIdentifier must be $EXPECTED_TEAM_ID; found ${team_identifier:-<none>}." >&2
+  if [[ -z "$team_identifier" || "$team_identifier" == "not set" ]]; then
+    echo "$artifact_label is missing a signing team identifier." >&2
+    exit 1
+  fi
+  if [[ "$PUBLIC_RELEASE" == true && "$team_identifier" != "$EXPECTED_TEAM_ID" ]]; then
+    echo "$artifact_label must match the official release signing team." >&2
     exit 1
   fi
   if ! /usr/bin/printf '%s\n' "$signature_details" |
@@ -197,12 +201,16 @@ verify_public_artifact_contents() {
 
   /usr/bin/ditto -xk "$APP_ARCHIVE_WORK_PATH" "$ARTIFACT_VERIFY_DIR"
   verify_app_identity "$ARTIFACT_VERIFY_DIR/$APP_NAME.app"
+  /usr/bin/python3 "$ROOT_DIR/script/verify_release_payload.py" "$ARTIFACT_VERIFY_DIR/$APP_NAME.app" stapled "$DERIVED_DATA_PATH"
+  /usr/bin/xcrun stapler validate "$ARTIFACT_VERIFY_DIR/$APP_NAME.app"
   rm -rf "$ARTIFACT_VERIFY_DIR"
 
   /usr/bin/hdiutil attach "$DMG_WORK_PATH" \
     -nobrowse -readonly -noautoopen \
     -mountpoint "$ARTIFACT_VERIFY_MOUNT" >/dev/null
   verify_app_identity "$ARTIFACT_VERIFY_MOUNT/$APP_NAME.app"
+  /usr/bin/python3 "$ROOT_DIR/script/verify_release_payload.py" "$ARTIFACT_VERIFY_MOUNT/$APP_NAME.app" stapled "$DERIVED_DATA_PATH"
+  /usr/bin/xcrun stapler validate "$ARTIFACT_VERIFY_MOUNT/$APP_NAME.app"
   /usr/bin/hdiutil detach "$ARTIFACT_VERIFY_MOUNT" >/dev/null
   rm -rf "$ARTIFACT_VERIFY_MOUNT"
 }
@@ -218,7 +226,6 @@ update_public_manifest() {
 }
 
 rm -rf "$DERIVED_DATA_PATH"
-mkdir -p "$DIST_DIR"
 
 echo "Packaging $APP_NAME version $VERSION (from MARKETING_VERSION)"
 echo "Release mode: $RELEASE_KIND"
@@ -236,9 +243,10 @@ echo "Building unsigned Release app..."
   ONLY_ACTIVE_ARCH=NO \
   CODE_SIGNING_ALLOWED=NO \
   build
+/usr/bin/python3 "$ROOT_DIR/script/verify_release_payload.py" "$APP_PATH" xcode "$DERIVED_DATA_PATH"
 
 if [[ -n "${DEVELOPER_ID:-}" ]]; then
-  echo "Signing app with Developer ID: $DEVELOPER_ID"
+  echo "Signing app with the configured Developer ID..."
   /usr/bin/codesign \
     --force \
     --options runtime \
@@ -265,7 +273,7 @@ fi
 
 if [[ "$PUBLIC_RELEASE" == true ]]; then
   echo "Submitting a temporary app ZIP to Apple notarization using $NOTARY_AUTH_DESCRIPTION"
-  /usr/bin/ditto -c -k --norsrc --keepParent "$APP_PATH" "$NOTARY_APP_UPLOAD"
+  /usr/bin/ditto -c -k --norsrc --noextattr --noacl --keepParent "$APP_PATH" "$NOTARY_APP_UPLOAD"
   /usr/bin/xcrun notarytool submit "$NOTARY_APP_UPLOAD" \
     "${NOTARY_ARGS[@]}" \
     --wait
@@ -276,14 +284,12 @@ if [[ "$PUBLIC_RELEASE" == true ]]; then
   /usr/bin/xcrun stapler validate "$APP_PATH"
   verify_app_identity "$APP_PATH"
   /usr/sbin/spctl --assess --type execute --verbose=4 "$APP_PATH"
-  /usr/bin/ditto -c -k --norsrc --keepParent "$APP_PATH" "$APP_ARCHIVE_WORK_PATH"
-else
-  /usr/bin/ditto -c -k --norsrc --keepParent "$APP_PATH" "$APP_ARCHIVE_WORK_PATH"
 fi
+/usr/bin/ditto -c -k --norsrc --noextattr --noacl --keepParent "$APP_PATH" "$APP_ARCHIVE_WORK_PATH"
 
 rm -rf "$DMG_STAGING_DIR"
 mkdir -p "$DMG_STAGING_DIR"
-/usr/bin/ditto "$APP_PATH" "$DMG_STAGING_DIR/$APP_NAME.app"
+/usr/bin/ditto --norsrc --noextattr --noacl "$APP_PATH" "$DMG_STAGING_DIR/$APP_NAME.app"
 ln -s /Applications "$DMG_STAGING_DIR/Applications"
 if [[ -f "$README_SRC" ]]; then
   /usr/bin/sed "s/<version>/$VERSION/g" \
@@ -338,24 +344,24 @@ if [[ "$PUBLIC_RELEASE" == true ]]; then
   echo "Verifying the exact app identity inside the final ZIP and DMG..."
   verify_public_artifact_contents
 
-  # Promote both independently validated artifacts to clean public filenames
-  # only after every app and DMG trust check passes.
-  mv "$DMG_WORK_PATH" "$DMG_PATH"
-  mv "$APP_ARCHIVE_WORK_PATH" "$APP_ARCHIVE_PATH"
+fi
+
+# A hard link publishes each complete file without overwriting an artifact
+# created since preflight. The trap rolls back only links to our candidates.
+/bin/link "$DMG_WORK_PATH" "$DMG_PATH"
+/bin/link "$APP_ARCHIVE_WORK_PATH" "$APP_ARCHIVE_PATH"
+if [[ "$PUBLIC_RELEASE" == true ]]; then
   update_public_manifest
-  PUBLIC_PROMOTION_COMPLETE=true
+  PROMOTION_COMPLETE=true
   echo "Created notarized public release: $DMG_PATH"
   echo "Updated $VERSION_JSON and $DOWNLOAD_INDEX to version $VERSION"
 else
+  PROMOTION_COMPLETE=true
   echo "Created non-public DMG: $DMG_PATH"
   echo "Created non-public app archive: $APP_ARCHIVE_PATH"
   echo "Public manifest was not modified."
   echo "Gatekeeper acceptance is intentionally not claimed for this $RELEASE_KIND build."
 fi
-
-echo
-echo "App signature:"
-/usr/bin/codesign -dv --verbose=4 "$APP_PATH" 2>&1 | /usr/bin/sed -n '1,18p'
 
 echo
 echo "Architecture:"

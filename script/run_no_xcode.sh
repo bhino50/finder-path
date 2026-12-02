@@ -13,8 +13,6 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-SRC_DIR="$ROOT_DIR/FinderPath"
-SRCS=("$SRC_DIR"/*.swift "$SRC_DIR"/Terminal/*.swift)
 PLIST_TEMPLATE="$ROOT_DIR/Info.plist"
 PBXPROJ="$ROOT_DIR/FinderPath.xcodeproj/project.pbxproj"
 
@@ -141,7 +139,10 @@ echo "==> Compiling $APP_NAME with swiftc (target $TARGET, no xcodebuild)"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 # -parse-as-library lets the sources use the @main attribute without a main.swift.
+cd "$ROOT_DIR"
+SRCS=(FinderPath/*.swift FinderPath/Terminal/*.swift)
 swiftc -parse-as-library -O \
+  -file-prefix-map "$ROOT_DIR=." \
   "${SRCS[@]}" \
   -o "$APP/Contents/MacOS/$APP_NAME" \
   -framework SwiftUI -framework AppKit \
@@ -161,6 +162,7 @@ sed \
 echo "==> Ad-hoc code signing (with Apple Events entitlement)"
 codesign --force --entitlements "$ROOT_DIR/FinderPath.entitlements" --sign - "$APP" >/dev/null
 verify_built_app
+/usr/bin/python3 "$ROOT_DIR/script/verify_release_payload.py" "$APP" swiftc "$BUILD_DIR"
 
 if [[ "$MODE" == "build" ]]; then
   echo "Built $APP (version $MARKETING_VERSION). Launch it with: open -n \"$APP\""

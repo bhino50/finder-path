@@ -8,7 +8,7 @@ final class RemoteConnectionWindowController: NSWindowController {
     init() {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 460, height: 580),
-            styleMask: [.titled, .closable, .miniaturizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
@@ -16,10 +16,12 @@ final class RemoteConnectionWindowController: NSWindowController {
         let presentation = RemoteConnectionPresentation()
         window.title = "Connect to Server"
         window.isReleasedWhenClosed = false
-        window.center()
         window.contentViewController = NSHostingController(
             rootView: RemoteConnectionView(presentation: presentation)
         )
+        window.contentMinSize = NSSize(width: 420, height: 400)
+        window.setContentSize(NSSize(width: 460, height: 580))
+        window.center()
 
         self.presentation = presentation
         super.init(window: window)
@@ -105,7 +107,7 @@ struct RemoteConnectionView: View {
             footer
         }
         .padding(20)
-        .frame(width: 460, height: 580)
+        .frame(minWidth: 420, minHeight: 400)
         .task(id: presentation.generation) {
             // The hosting view appears as soon as the controller installs it,
             // before the window is shown; the first presentation does the
@@ -114,12 +116,12 @@ struct RemoteConnectionView: View {
             await refreshTailscale()
         }
         .onChange(of: showAllDevices) { _ in
-            if selectedTarget == nil { selection = nil }
+            if selectedTarget == nil { selectRow(nil) }
         }
         .onChange(of: remoteServersText) { _ in
             // Saved rows use list indices. A changed list must not silently
             // retarget a selection to whichever server now occupies that index.
-            if selection?.hasPrefix("srv:") == true { selection = nil }
+            if selection?.hasPrefix("srv:") == true { selectRow(nil) }
         }
         .alert("Connection problem", isPresented: Binding(
             get: { errorMessage != nil },
@@ -162,7 +164,7 @@ struct RemoteConnectionView: View {
                     .controlSize(.small)
             } else if tailscale.backend == .unavailable {
                 Text(tailscaleUnavailableBadgeText).font(.caption).foregroundStyle(.secondary)
-            } else {
+            } else if tailscale.backend.canToggleVPN {
                 Button(tailscale.isRunning ? "Disconnect" : "Connect") {
                     if tailscale.isRunning {
                         isConfirmingVPNDisconnect = true
@@ -170,7 +172,7 @@ struct RemoteConnectionView: View {
                         setVPNEnabled(true)
                     }
                 }
-                    .disabled(isTogglingVPN || tailscale.backend == .needsLogin)
+                    .disabled(isTogglingVPN || isLoadingTailscale)
             }
         }
     }
@@ -181,8 +183,16 @@ struct RemoteConnectionView: View {
             return tailscale.selfAddress.map { "Connected · \($0)" } ?? "Connected"
         case .stopped:
             return "Disconnected"
+        case .starting:
+            return "Connecting…"
+        case .noState:
+            return "Waiting for Tailscale"
         case .needsLogin:
             return "Needs login — open the Tailscale app"
+        case .needsMachineAuth:
+            return "Waiting for a tailnet administrator to approve this Mac"
+        case .inUseOtherUser:
+            return "Tailscale is in use by another user"
         case .unavailable:
             if isLoadingTailscale { return "Checking Tailscale status…" }
             guard let failure = tailscale.failure else { return "Tailscale status unavailable" }
@@ -248,7 +258,8 @@ struct RemoteConnectionView: View {
                     connectionRow(
                         id: "ts:\(device.id)",
                         title: device.name,
-                        subtitle: "\(device.address) · \(device.os)",
+                        subtitle: [device.address, device.os].filter { !$0.isEmpty && $0 != device.name }
+                            .joined(separator: " · "),
                         online: device.online
                     )
                 }
@@ -298,7 +309,7 @@ struct RemoteConnectionView: View {
 
     private func connectionRow(id: String, title: String, subtitle: String, online: Bool?) -> some View {
         Button {
-            selection = id
+            selectRow(id)
         } label: {
             HStack(spacing: 8) {
                 if let online {
@@ -316,7 +327,9 @@ struct RemoteConnectionView: View {
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).font(.body)
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                    if !subtitle.isEmpty {
+                        Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                    }
                 }
 
                 Spacer()
@@ -331,7 +344,7 @@ struct RemoteConnectionView: View {
                 .fill(selection == id ? Color.accentColor.opacity(0.18) : Color.clear)
         )
         .onTapGesture(count: 2) {
-            selection = id
+            selectRow(id)
             connect()
         }
         .accessibilityLabel(title)
@@ -346,8 +359,10 @@ struct RemoteConnectionView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("User").frame(width: 48, alignment: .leading)
-                TextField("optional (e.g. admin)", text: $user)
+                TextField(defaultSSHUser ?? "optional (e.g. admin)", text: $user)
                     .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("SSH user")
+                    .help("Enter a user for this connection, or leave it blank to use the server default.")
             }
 
             HStack {
@@ -371,7 +386,18 @@ struct RemoteConnectionView: View {
 
     private func accessibilityValue(subtitle: String, online: Bool?) -> String {
         guard let online else { return subtitle }
-        return "\(online ? "Online" : "Offline"), \(subtitle)"
+        let status = online ? "Online" : "Offline"
+        return subtitle.isEmpty ? status : "\(status), \(subtitle)"
+    }
+
+    private var defaultSSHUser: String? {
+        guard let selectedTarget, let at = selectedTarget.firstIndex(of: "@") else { return nil }
+        return String(selectedTarget[..<at])
+    }
+
+    private func selectRow(_ id: String?) {
+        if let selection, selection != id { user = "" }
+        selection = id
     }
 
     private var addServerSheet: some View {
@@ -432,20 +458,13 @@ struct RemoteConnectionView: View {
         guard current.indices.contains(index) else { return }
         current.remove(at: index)
         remoteServersText = RemoteServers.serialize(current)
-        selection = nil
+        selectRow(nil)
     }
 
     private func connect() {
         guard let selectedTarget, !selectedTarget.isEmpty else { return }
 
-        let target = RemoteServers.normalizedTarget(selectedTarget)
-        guard !target.isEmpty else { return }
-
-        let trimmedUser = user.trimmingCharacters(in: .whitespacesAndNewlines)
-        let host = (!trimmedUser.isEmpty && !target.contains("@"))
-            ? "\(trimmedUser)@\(target)"
-            : target
-        guard RemoteServers.isValidTarget(host) else {
+        guard let host = RemoteServers.connectionTarget(selectedTarget, userOverride: user) else {
             errorMessage = "Enter just a host, alias, or user@host. Only letters, digits, and . _ @ : - are allowed."
             return
         }
@@ -483,7 +502,7 @@ struct RemoteConnectionView: View {
         guard refreshGeneration == tailscaleRefreshGeneration else { return }
 
         tailscale = refreshedStatus
-        if selectedTarget == nil { selection = nil }
+        if selectedTarget == nil { selectRow(nil) }
         isLoadingTailscale = false
     }
 }

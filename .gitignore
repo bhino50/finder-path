@@ -23,6 +23,19 @@ download-site/downloads/
 .env.*
 !.env.example
 
+# Local runtime state and signing material
+recent-paths.json
+terminal-sessions.json
+finderpath-terminal.log
+*.p8
+*.p12
+*.pfx
+*.keychain
+*.keychain-db
+id_ed25519
+id_rsa
+*.mobileprovision
+
 # Codex local tooling
 .codex/
 

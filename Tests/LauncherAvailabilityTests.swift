@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import os
 
 private nonisolated struct ProbeObservations {
@@ -46,7 +46,7 @@ struct LauncherAvailabilityTests {
         expect(!observations.withLock { $0.ranOnMainThread }, "the resolver never runs on the main thread")
         expect(!observations.withLock { $0.timedOut }, "the main actor resumes while the resolver is still waiting")
 
-        let duplicate = Task { await cache.availability(for: firstRequest) }
+        let duplicate = Task { await cache.availability(for: firstRequest, forceRefresh: true) }
         let second = Task { await cache.availability(for: secondRequest) }
         for _ in 0..<200 {
             if observations.withLock({ $0.requests.count >= 2 }) { break }
@@ -66,6 +66,19 @@ struct LauncherAvailabilityTests {
         let cachedResult = await cache.availability(for: firstRequest)
         expect(cachedResult == firstResult, "completed results are reused within the cache lifetime")
         expect(observations.withLock { $0.requests.count } == 2, "a cache hit does not probe again")
+
+        // Settings' Check Again and the menu's Refresh must see installations
+        // made inside the normal cache lifetime.
+        let forcedCalls = OSAllocatedUnfairLock(initialState: 0)
+        let refreshCache = AgentAvailabilityCache(maximumAge: 60) { request in
+            let call = forcedCalls.withLock { count in count += 1; return count }
+            return AgentAvailability(executable: request.executable, resolvedPath: call == 1 ? nil : "/new/agent")
+        }
+        let absent = await refreshCache.availability(for: firstRequest)
+        let refreshed = await refreshCache.availability(for: firstRequest, forceRefresh: true)
+        let subsequent = await refreshCache.availability(for: firstRequest)
+        expect(!absent.isInstalled && refreshed.resolvedPath == "/new/agent", "explicit recheck bypasses a cached negative result")
+        expect(subsequent == refreshed && forcedCalls.withLock { $0 } == 2, "the refreshed result becomes the normal menu cache entry")
 
         // A negative lookup must expire so installing an executable is visible
         // without restarting FinderPath.
@@ -212,11 +225,22 @@ struct LauncherAvailabilityTests {
         }
         let folderNames = [
             "it's a dir", "dq\"x", "back\\slash", "trail\\", "a\\'b", "dollar $HOME", "tick`x`",
-            "bang!x", "semi;colon && x", "-leading dash", "caf\u{E9} \u{65E5}\u{672C} \u{1F600}", "new\nline"
+            "bang!x", "semi;colon && x", "-leading dash", "caf\u{E9} \u{65E5}\u{672C} \u{1F600}", "new\nline",
+            "accented '\u{301} \"\u{301} \\\u{301}", "accented $\u{301} \u{60}\u{301}", "accented !\u{301}"
         ]
+        let accentedBang = "history!\u{301}"
+        expect(ShellCommand.argument(accentedBang, quoteStyle: "double") == ShellCommand.argument(accentedBang),
+               "interactive-shell history quoting also detects bangs with a combining accent")
         for name in folderNames {
             let folder = launchRoot + "/" + name
             try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: false)
+            if name.hasPrefix("accented") {
+                for style in ["single", "double"] {
+                    let command = "cd \(ShellCommand.argument(folder, quoteStyle: style)) && pwd -P"
+                    expect(runTyped(command, in: "/bin/sh") == folder + "\n",
+                           "Copy cd Command with \(style) quotes preserves \(name.debugDescription)")
+                }
+            }
             guard let command = typedCommand(executable: stubAgent, folder: folder) else {
                 expect(false, "the launch command survives the AppleScript string round trip for \(name.debugDescription)")
                 continue
@@ -270,6 +294,64 @@ struct LauncherAvailabilityTests {
         } else {
             expect(false, "the missing-folder command survives the AppleScript string round trip")
         }
+
+        expect(TerminalBridge.runLauncherCommand(executable: "/usr/bin/true", arguments: [], displayName: "cmux") == nil,
+               "a launcher that confirms a successful exit has no error")
+        expect(TerminalBridge.runLauncherCommand(executable: "/bin/sh", arguments: ["-c", "echo 'folder unavailable' >&2; exit 3"], displayName: "cmux") == "folder unavailable",
+               "a launched CLI that rejects its folder surfaces its diagnostic")
+        expect(TerminalBridge.runLauncherCommand(executable: "/bin/sh", arguments: ["-c", "exit 9"], displayName: "cmux")?.contains("status 9") == true,
+               "a silent failed launcher surfaces its exit status")
+        expect(TerminalBridge.runLauncherCommand(executable: "/bin/sleep", arguments: ["5"], displayName: "Terminal", timeout: 0.10)?.contains("before trying again") == true,
+               "a stalled handoff reports uncertain delivery and returns")
+        let coldLaunchScript = TerminalBridge.terminalLaunchScriptSource(command: "pwd")
+        expect(coldLaunchScript.contains("if errorNumber is not -1728 then error messageText number errorNumber"),
+               "the startup-window fallback only retries a missing window, never an uncertain command delivery")
+
+        // Create the production AppKit menu and labels without opening a
+        // window or changing saved settings. Registration defaults are local
+        // to this fixture process.
+        _ = NSApplication.shared
+        let folder = "/Volumes/Fixture/project/notes"
+        UserDefaults.standard.register(defaults: [
+            FinderPathPreferences.showCopyPathItemKey: false,
+            FinderPathPreferences.showCopyCDItemKey: true,
+            FinderPathPreferences.pathDisplayStyleKey: "compact"
+        ])
+        let selector = NSSelectorFromString("fixtureAction:")
+        let actions = RecentPathActions(
+            copyPath: selector, copyCDCommand: selector, openInCmux: selector, openInGhostty: selector,
+            openInTerminal: selector, openWithAgent: selector, openAgentInTerminal: selector,
+            newTerminal: selector, revealInFinder: selector, clear: selector
+        )
+        let menuTarget = NSObject()
+        func rows(hidingUnavailable: Bool) -> [NSMenuItem] {
+            let menu = RecentPathsMenu.makeMenu(
+                paths: [RecentPath(path: folder, lastVisited: Date())],
+                launchers: .init(isCmuxInstalled: false, isGhosttyInstalled: true), agents: [],
+                hideUnavailableAgents: hidingUnavailable, optionHeld: false, target: menuTarget,
+                actions: actions, registerAgentItem: { _, _ in }
+            )
+            return menu?.items.first?.submenu?.items ?? []
+        }
+        let visible = rows(hidingUnavailable: false)
+        expect(!visible.contains { $0.title == "Copy Path" } && visible.contains { $0.title == "Copy cd Command" },
+               "recent-folder copy actions follow their individual visibility settings")
+        expect(visible.first { $0.title == "cmux Not Installed" }?.isEnabled == false,
+               "showing unavailable tools explains an absent cmux in recent folders")
+        expect(visible.first { $0.title == "Open in Ghostty" }?.representedObject as? String == folder,
+               "the installed recent launcher retains its own folder")
+        expect(!rows(hidingUnavailable: true).contains { $0.title.contains("cmux") },
+               "hiding unavailable tools removes the recent cmux placeholder")
+
+        let header = PathMenuHeaderView(path: folder, isError: false)
+        let label = header.subviews.compactMap { $0 as? NSTextField }.last
+        expect(label?.stringValue == ".../project/notes" && label?.toolTip == folder,
+               "a compact header exposes its complete folder in the tooltip")
+        expect(label?.accessibilityValue() == folder, "VoiceOver can read the complete compact folder")
+        let loading = PathMenuHeaderView(path: "", isError: false)
+        let loadingLabel = loading.subviews.compactMap { $0 as? NSTextField }.last
+        expect(loadingLabel?.accessibilityValue() == "Fetching Finder path...",
+               "VoiceOver announces the loading state")
 
         if failures > 0 {
             print("\(failures) of \(assertions) launcher availability assertions failed")
