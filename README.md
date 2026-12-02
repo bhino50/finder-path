@@ -52,7 +52,7 @@ The screenshots use fictional example paths, device names, usernames, and IP add
 
 ### Download FinderPath
 
-FinderPath 1.9.6 is available as source for Apple silicon and Intel Macs. On the latest release page, choose **Source code (zip)** under **Assets**, unzip it, and follow **Build from Source** below. [Download the release](https://github.com/bhino50/finder-path/releases/latest)
+Every FinderPath release includes the source for Apple silicon and Intel Macs. On the latest release page, choose **Source code (zip)** under **Assets**, unzip it, and follow **Build from Source** below. [Download the release](https://github.com/bhino50/finder-path/releases/latest)
 
 If you already use FinderPath, choose **Check for Updates**, then **Download** to open a newer source release in your browser. The scripts below create a development app with its own settings, saved servers, and recent folders. Your installed release keeps its existing data. Finish any active terminal sessions and quit that copy before launching the development app.
 
